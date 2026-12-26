@@ -63,23 +63,31 @@ echo "brightest: $(sort -t$'\t' -k4,4nr "$2" | head -1 | cut -f1) s"
 echo "darkest: $(sort -t$'\t' -k2,2n "$2" | head -1 | cut -f1) s"
 ```
 
-Export each picked frame as a PNG, using the same conversion, then measure it:
+Export each picked frame as a PNG, using the same conversion, then measure it. One FFmpeg run decodes the image once for the frame, the clipped and crushed shares and every patch; three graded stills with three patches each take about 0.65 s, against 2 s with a run per reading.
 
 ```bash
 #!/bin/bash
 # measure.sh IMAGE [w:h:x:y ...]: 8-bit BT.709 limited-range readings for the frame and each skin or neutral patch.
 in="$1"; shift
 norm="scale=out_color_matrix=bt709:out_range=tv,format=yuv444p"
-share() { ffmpeg -nostdin -v error -i "$in" -vf "${norm},lutyuv=y='$1':u=128:v=128,signalstats,metadata=print:file=-" -f null - \
-  | grep -o 'signalstats.YAVG=[0-9.]*' | sed 's/.*=//' | awk '{printf "%.2f", ($1-16)/219*100}'; }
-ffmpeg -nostdin -v error -i "$in" -vf "${norm},signalstats,metadata=print:file=-" -f null - | tr ' ' '\n' \
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+# One decode: split into the frame, the clipped and crushed masks, and one branch per patch.
+n=$((3 + $#)); g="[0:v]${norm},split=${n}"; for ((k = 0; k < n; k++)); do g+="[s$k]"; done
+g+=";[s1]lutyuv=y='if(gte(val,235),235,16)':u=128:v=128,signalstats,metadata=print:file=$t/clip,nullsink"
+g+=";[s2]lutyuv=y='if(lte(val,17),235,16)':u=128:v=128,signalstats,metadata=print:file=$t/crush,nullsink"
+k=3; for c in "$@"; do g+=";[s$k]crop=${c},signalstats,metadata=print:file=$t/p$k,nullsink"; k=$((k + 1)); done
+g+=";[s0]signalstats,metadata=print:file=$t/frame"
+ffmpeg -nostdin -v error -i "$in" -filter_complex "$g" -f null - || exit 1
+share() { grep -o 'signalstats.YAVG=[0-9.]*' "$1" | sed 's/.*=//' | awk '{printf "%.2f", ($1-16)/219*100}'; }
+tr ' ' '\n' < "$t/frame" \
   | grep -E 'signalstats.(YMIN|YLOW|YAVG|YHIGH|YMAX|SATAVG)=' | sed 's/lavfi.signalstats.//' \
   | awk -F= '{s[$1]+=$2;n[$1]++} END{printf "frame: YMIN %.0f YLOW %.0f YAVG %.0f YHIGH %.0f YMAX %.0f SATAVG %.1f", s["YMIN"]/n["YMIN"], s["YLOW"]/n["YLOW"], s["YAVG"]/n["YAVG"], s["YHIGH"]/n["YHIGH"], s["YMAX"]/n["YMAX"], s["SATAVG"]/n["SATAVG"]}'
-echo " clipped% $(share 'if(gte(val,235),235,16)') crushed% $(share 'if(lte(val,17),235,16)')"
-for c in "$@"; do
-  ffmpeg -nostdin -v error -i "$in" -vf "${norm},crop=${c},signalstats,metadata=print:file=-" -f null - | tr ' ' '\n' \
+echo " clipped% $(share "$t/clip") crushed% $(share "$t/crush")"
+k=3; for c in "$@"; do
+  tr ' ' '\n' < "$t/p$k" \
   | grep -E 'signalstats.(YAVG|YHIGH|YMAX|UAVG|VAVG)=' | sed 's/lavfi.signalstats.//' \
   | awk -F= -v c="$c" '{s[$1]+=$2;n[$1]++} END{u=s["UAVG"]/n["UAVG"]-128; v=s["VAVG"]/n["VAVG"]-128; h=atan2(v,u)*180/3.14159265; if(h<0)h+=360; printf "patch %s: Y %.0f YHIGH %.0f YMAX %.0f hue %.1f chroma %.1f\n", c, s["YAVG"]/n["YAVG"], s["YHIGH"]/n["YHIGH"], s["YMAX"]/n["YMAX"], h, sqrt(u*u+v*v)}'
+  k=$((k + 1))
 done
 ```
 

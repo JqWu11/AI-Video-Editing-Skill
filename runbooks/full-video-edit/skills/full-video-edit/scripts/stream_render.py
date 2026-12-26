@@ -45,6 +45,7 @@ import json
 import os
 import random
 import re
+import shutil
 import subprocess
 import stat
 import sys
@@ -89,16 +90,22 @@ def frame_times(path):
     and the container start time in microseconds."""
     key = str(path)
     if key not in _PTS:
-        info = json.loads(subprocess.check_output([
-            'ffprobe', '-v', 'error', '-select_streams', 'v:0',
-            '-show_entries', 'stream=time_base:format=start_time', '-of', 'json', key]))
-        tb = Fraction(info['streams'][0]['time_base'])
-        start = info.get('format', {}).get('start_time')
-        start_us = _microseconds(start) if start not in (None, 'N/A') else 0
         out = subprocess.check_output([
-            'ffprobe', '-v', 'error', '-select_streams', 'v:0',
-            '-show_entries', 'packet=pts', '-of', 'csv=p=0', key]).split()
-        ticks = sorted(int(x) for x in out if x not in (b'N/A', b''))
+            'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+            'packet=pts:stream=time_base:format=start_time', '-of', 'compact', key])
+        ticks, tb, start_us = [], None, 0
+        for row in out.splitlines():
+            field, _, value = row.partition(b'=')
+            value = value.partition(b'|')[0]  # packet or stream side data can follow
+            if field == b'packet|pts' and value not in (b'N/A', b''):
+                ticks.append(int(value))
+            elif field == b'stream|time_base':
+                tb = Fraction(value.decode())
+            elif field == b'format|start_time' and value not in (b'N/A', b''):
+                start_us = _microseconds(value.decode())
+        if not tb or not ticks:
+            raise ValueError(f'No usable video timestamps for {path}')
+        ticks.sort()
         _PTS[key] = (ticks, tb, start_us)
     return _PTS[key]
 
@@ -174,6 +181,13 @@ def ffmpeg_version():
     return subprocess.check_output(['ffmpeg', '-version']).decode().splitlines()[0]
 
 
+@lru_cache(maxsize=1)
+def _probe_identity():
+    path = Path(shutil.which('ffprobe') or 'ffprobe').resolve(strict=True)
+    info = path.stat()
+    return str(path), info.st_size, info.st_mtime_ns
+
+
 class FrameCache:
     """Decoded frames on disk, zstd-compressed, keyed by source file, its size and time, and the
     exact FFmpeg command. A re-render after an edit that leaves the A-roll alone skips the grade."""
@@ -185,20 +199,33 @@ class FrameCache:
         self.dir = Path(root) / hashlib.sha256(key.encode()).hexdigest()[:24]
         self.dir.mkdir(parents=True, exist_ok=True)
         (self.dir / 'key.json').write_text(key)
-        self.size = None
+        self.size = self.times = None
+
+    def _index_digest(self, size, index):
+        # Bind the seek table to this source, decoder command and installed probe.
+        data = json.dumps([self.dir.name, _probe_identity(), size, index])
+        return hashlib.sha256(data.encode()).hexdigest()
 
     def verified_size(self):
-        """Frame size, once a streamed frame from this cache's command matched a real seek."""
+        """Recover a verified seek table; recheck older, stale or damaged records once."""
         try:
             meta = json.loads((self.dir / 'verified.json').read_text())
-            return tuple(meta['size'])
-        except (FileNotFoundError, ValueError, KeyError):
+            size, index = meta['size'], meta['index']
+            if self._index_digest(size, index) != meta['sha256']:
+                return None
+            ticks, tb, start_us = index
+            self.times = ticks, Fraction(tb), start_us
+            return tuple(size)
+        except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
             return None
 
-    def mark_verified(self, size):
+    def mark_verified(self, size, times):
+        ticks, tb, start_us = times
+        index = [ticks, str(tb), start_us]
         tmp = self.dir / f'verified.{os.getpid()}.tmp'
-        tmp.write_text(json.dumps({'size': list(size)}))
+        tmp.write_text(json.dumps({'size': size, 'index': index, 'sha256': self._index_digest(size, index)}))
         os.replace(tmp, self.dir / 'verified.json')
+        self.times = times
 
     def _file(self, index):
         return self.dir / f'{index:06d}.zst'
@@ -234,7 +261,7 @@ class ForwardReader:
 
     def __init__(self, path, command, size, cache=None):
         self.path, self.command, self.size = Path(path), command, size
-        self.times = frame_times(self.path)
+        self.times = cache.times if cache and cache.times else frame_times(self.path)
         self.proc, self.index, self.frame = None, None, None
         self.cache = cache
         if cache:
@@ -333,7 +360,7 @@ def decode(key, original, args, kwargs, cache):
             print(f'{Path(path).name}: streamed frame differs from a seek; using seeks', flush=True)
             return original(*args, **kwargs)
         if store:
-            store.mark_verified(image.size)
+            store.mark_verified(image.size, reader.times)
         STATE[key] = ('stream', command, image.size, store)
         READERS[key] = reader
     if key not in READERS:

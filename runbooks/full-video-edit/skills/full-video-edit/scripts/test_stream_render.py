@@ -183,6 +183,7 @@ class ForwardDecode(Media):
                 sr.close_readers()
                 sr.STATE.clear()
                 before = self.calls
+                sr._PTS.clear()  # no in-memory timestamp table survives a fresh process
                 real_popen = subprocess.Popen
                 subprocess.Popen = None  # any decode now would fail
                 try:
@@ -194,6 +195,38 @@ class ForwardDecode(Media):
                 self.assertEqual(self.calls, before)
             finally:
                 sr.CACHE_ROOT = None
+
+
+class TimestampIndex(unittest.TestCase):
+    def test_one_probe_with_reordered_packets_side_data_and_negative_start(self):
+        probe = (b'packet|pts=100|side_data|\npacket|pts=N/A\npacket|pts=0\npacket|pts=-2\n'
+                 b'stream|time_base=1/600|side_data|\nformat|start_time=-0.200001\n')
+        with mock.patch.object(sr, '_PTS', {}), mock.patch.object(subprocess, 'check_output', return_value=probe) as call:
+            times = sr.frame_times('test.mov')
+            self.assertEqual(times, ([-2, 0, 100], sr.Fraction(1, 600), -200001))
+            self.assertIs(sr.frame_times('test.mov'), times)
+            call.assert_called_once()
+
+    def test_damaged_legacy_or_stale_index_requires_verification(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sr, 'ffmpeg_version', return_value='fixture'):
+            source = Path(d) / 'clip.mp4'
+            source.write_bytes(b'fixture')
+            def cache():
+                return sr.FrameCache(d, source, ['ffmpeg'])
+            size, times = (160, 96), ([0, 1, 5], sr.Fraction(1, 600), -1)
+            writer = cache()
+            writer.mark_verified(size, times)
+            fresh = cache()
+            self.assertEqual(fresh.verified_size(), size)
+            self.assertEqual(fresh.times, times)
+            with mock.patch.object(sr, '_probe_identity', return_value='other build'):
+                self.assertIsNone(cache().verified_size())
+            record = writer.dir / 'verified.json'
+            meta = json.loads(record.read_text())
+            meta['index'][0][1] += 1
+            for raw in (json.dumps(meta), '{"size":[160,96]}', 'partial', 'null'):
+                record.write_text(raw)
+                self.assertIsNone(cache().verified_size())
 
 
 class Commands(unittest.TestCase):

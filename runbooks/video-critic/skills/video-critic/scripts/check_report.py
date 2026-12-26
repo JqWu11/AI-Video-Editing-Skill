@@ -27,22 +27,28 @@ def overall(scores):
 
 
 def cells(line):
-    return [c.strip() for c in re.split(r'(?<!\\)\|', line.strip().strip('|'))]
+    # Remove at most one outer pipe: a blank edge cell still belongs to its column.
+    parts = [c.strip() for c in re.split(r'(?<!\\)\|', line.strip())]
+    if not parts[-1]:
+        parts.pop()
+    return parts[1:] if parts and not parts[0] else parts
 
 
 def tables(lines):
-    """Yield each scores table with one-based line numbers for evidence checks."""
+    """Include status and beat tables: their labeled timestamps also belong to one input."""
     i = 0
-    while i < len(lines):
-        if lines[i].lstrip().startswith('|') and (header := cells(lines[i]))[0] == 'Brick':
-            i += 2
-            rows = []
-            while i < len(lines) and lines[i].lstrip().startswith('|'):
-                rows.append((i + 1, cells(lines[i])))
-                i += 1
-            yield header, rows
-        else:
-            i += 1
+    while i + 1 < len(lines):
+        if '|' in lines[i] and '|' in lines[i + 1] and '-' in lines[i + 1]:
+            header, rule = cells(lines[i]), cells(lines[i + 1])
+            if len(header) == len(rule) >= 2 and all(re.fullmatch(r':?-+:?', c) for c in rule):
+                i += 2
+                rows = []
+                while i < len(lines) and '|' in lines[i]:
+                    rows.append((i + 1, cells(lines[i])))
+                    i += 1
+                yield header, rows
+                continue
+        i += 1
 
 
 def headers(lines, problems):
@@ -72,16 +78,26 @@ def check(text):
     durations, totals = headers(lines, problems)
     columns, scoped = {}, {}
     for header, rows in tables(lines):
-        names = [row[0].strip('* ') for _, row in rows]
+        labels = [m[1] if (m := re.search(r' \(([^()]+)\)$', h)) else '' for h in header]
+        scoring = [j for j, h in enumerate(header)
+                   if header[0] == 'Brick' and re.fullmatch(r'Score(?: \([^)]+\))?', h)]
+        if not scoring and not any(label and label in durations for label in labels):
+            continue
+        for n, row in rows:
+            if len(row) != len(header):
+                problems.append(f'line {n}: expected {len(header)} columns, found {len(row)}; escape literal pipes')
+            scoped[n] = (row, labels)
+        if not scoring:
+            continue  # a RECHECK status matrix may name only the bricks that changed
+        names = [row[0].strip('* ') if row else '' for _, row in rows]
         if names != BRICKS:
             problems.append(f'bricks must be {", ".join(BRICKS)} once each in that order; found {", ".join(names)}')
-        labels = [m[1] if (m := re.search(r' \(([^()]+)\)$', h)) else '' for h in header]
-        for n, row in rows:
-            scoped[n] = (row, labels)
-        for j, h in enumerate(header):
-            if not re.fullmatch(r'Score(?: \([^)]+\))?', h):
-                continue
-            label, scores = labels[j], []
+        cited = [i for i, h in enumerate(header) if re.search(r'\bevidence\b', h.split(' (')[0], re.I)]
+        if cited and sorted(labels[i] for i in cited) != sorted(labels[i] for i in scoring):
+            problems.append('expected one matching evidence column per score')
+        for j in scoring:
+            h, label, scores = header[j], labels[j], []
+            own = next((i for i in cited if labels[i] == label), None)
             if label in columns:
                 problems.append(f'duplicate score column: {h}')
             # A neighboring clip's score or evidence cannot explain this clip's N/A.
@@ -91,9 +107,11 @@ def check(text):
                 cell = row[j] if j < len(row) else ''
                 s = re.fullmatch(r'(\d+)\s*/\s*10', cell)
                 if s and int(s.group(1)) <= 10:
+                    if own is not None and (own >= len(row) or not re.search(r'\w', row[own]) or row[own].upper() == 'N/A'):
+                        problems.append(f'{name} {h}: missing evidence for numeric score')
                     scores.append(int(s.group(1)))
                     continue
-                note = cell[3:] + ' '.join(row[i] for i in evidence if i < len(row))
+                note = re.sub(r'\bN/A\b', '', cell[3:] + ' '.join(row[i] for i in evidence if i < len(row)), flags=re.I)
                 if not re.match(r'N/A\b', cell) or not any(c.isalpha() for c in note):
                     problems.append(f'{name} {h}: "{cell}" is not N/10 (0 to 10) or N/A with the missing evidence')
                 scores.append(None)

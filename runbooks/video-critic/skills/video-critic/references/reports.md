@@ -41,6 +41,8 @@ Overall: N/A /100 (6 of 7 bricks scorable)
 
 Write a score as `N/10`, or `N/A` followed by the missing evidence. With any N/A, write `Overall: N/A /100 (n of 7 bricks scorable)`. For COMPARE and BENCHMARK, use the same label for each input’s `Duration (A):`, `Score (A)`, `Best evidence (A)` and `Overall (A):`. Use each label once per field. Give a missing-evidence reason in the N/A cell or that input’s evidence column, not a neighboring clip’s column. Keep fractional seconds when they matter, for example `00:03.120`.
 
+Give each numeric score its own evidence, not a blank or `N/A`. In a RECHECK status table, include only the changed bricks if appropriate. Label times by input, for example `Before (A)` and `After (B)`, matching the duration labels. A stamp from the shorter clip must fit that clip even outside the scores table. Escape a literal pipe as `\|` so evidence stays in its own column. The checker can catch a missing cell, not decide whether the evidence supports a judgment.
+
 ## What each mode adds
 
 - **QUICK:** the header, the scores, up to five ranked edits (edit, timestamp, impact, effort, why) and a short coverage and keep note.

@@ -64,9 +64,9 @@ Some steps name Infinitary tools, such as `infinitary-load-axi run` for heavy re
 - Not the rea-video source or its Python runtime. Get it from [the upstream project](https://github.com/JuneYaooo/rea-video).
 - No personal scripts, voice or brand notes, or project-specific checklists.
 
-## Known gaps
+## Video-critic reports
 
-- `video-critic` links to `references/reports.md` for its report format. That file has not been written yet, so the agent decides the report layout itself.
+Follow the [video-critic report guide](runbooks/video-critic/skills/video-critic/references/reports.md) to format and save a critique. Run the [report checker](runbooks/video-critic/skills/video-critic/scripts/check_report.py) to validate the saved report’s scores and timestamps.
 
 ## Credits
 

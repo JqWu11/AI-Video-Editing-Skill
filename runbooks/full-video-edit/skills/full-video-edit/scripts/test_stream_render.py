@@ -230,7 +230,20 @@ def apply_face_separation(image):
 
 
 class FaceSeparation(unittest.TestCase):
-    def test_numpy_path_is_byte_identical_to_ffmpeg(self):
+    def test_every_8bit_base_and_mask_matches_maskedmerge_rounding(self):
+        # Each column is a different base level and each row a different mask weight.
+        base = np.tile(np.arange(256, dtype=np.int32), (256, 1))
+        weight = base.T
+        lut = np.arange(255, -1, -1, dtype=np.int32)
+        expected = (base * (255 - weight) + lut[base] * weight + 127) // 255
+        image = Image.fromarray(base.astype(np.uint8)).convert('RGB')
+        original = image.tobytes()
+        fast = sr.FastFaceSeparation(None)
+        fast.tables[image.size] = (lut.tolist() * 3, Image.fromarray(weight.astype(np.uint8)))
+        self.assertEqual(fast(image).tobytes(), Image.fromarray(expected.astype(np.uint8)).convert('RGB').tobytes())
+        self.assertEqual(image.tobytes(), original)
+
+    def test_pillow_path_is_byte_identical_to_ffmpeg(self):
         with tempfile.TemporaryDirectory() as d:
             Path(d, 'face_fixture.py').write_text(FACE_MODULE)
             sys.path.insert(0, d)

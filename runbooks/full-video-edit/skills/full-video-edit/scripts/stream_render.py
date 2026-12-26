@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""Render a still-compositor build fast, with frames identical to its own compose().
+
+A compositor build (a `build.py` with `compose(timeline, frame)`) decodes every
+source frame with its own one-frame FFmpeg seek: `sample(path, seconds)` for
+graphics and reels, `grade_frame(source, seconds, chain)` for the graded A-roll,
+and, when it has one, `apply_face_separation(image)` through a second FFmpeg
+run. That is three FFmpeg launches and three seeks per output frame.
+
+This renderer leaves the build untouched. It replaces those three functions in
+the imported module with exact equivalents:
+
+* each source is decoded once, forward, by one long-running FFmpeg pipe, and a
+  request for time t returns the frame a seek to t returns: the first frame
+  whose presentation time is at or after t (checked bit for bit against real
+  seeks before it is trusted);
+* the face-separation mask is computed by FFmpeg once and applied with numpy,
+  using maskedmerge's own rounding.
+
+compose() still decides every layer, timing and branch, so the output frames
+are byte-identical to the per-frame path. `--verify N` re-renders N spread-out
+frames through the build's original functions and stops on any difference.
+
+The graded A-roll is the costly part (about 0.17 CPU-seconds a frame for the
+approved grade). Graded frames are cached, zstd-compressed, under --cache
+(default ~/Library/Caches/stream-render, pruned to --cache-max-gb), keyed by the
+source file, its size and modification time, the exact FFmpeg command and the
+FFmpeg version, so the next render after an edit that keeps the A-roll skips it.
+Deleting the cache is always safe.
+
+Usage:
+  stream_render.py BUILD_DIR (--out PICTURE.mp4 | --hash FRAMES.md5 | --null)
+                   [--workers N] [--chunk N] [--frames A:B] [--verify N]
+                   [--cache DIR | --no-cache] [--encoder-threads N]
+
+--out encodes H.264 with the same settings the earlier exports used
+(rawvideo rgb24 -> yuv420p BT.709 limited, libx264 medium CRF 18, 3 threads),
+picture only; mix and mux the audio as before. --hash writes one md5 per raw
+frame and --null encodes to nothing, for checks and benchmarks. Only render a
+deliverable video when the captain asks for one.
+"""
+import argparse
+import hashlib
+import json
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+from collections import deque
+from fractions import Fraction
+from functools import lru_cache
+from multiprocessing import get_context
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+build = None          # the imported build module
+TL = None             # its timeline
+ORIGINAL = {}         # the build's own sample, grade_frame, apply_face_separation
+READERS = {}          # open forward decoders in this process
+
+
+# ---------------------------------------------------------------- seek rule
+
+def _microseconds(text):
+    """'12.345678' -> 12345678, exactly as FFmpeg parses -ss."""
+    whole, _, frac = text.partition('.')
+    sign = -1 if whole.startswith('-') else 1
+    return sign * (abs(int(whole or '0')) * 1_000_000 + int((frac + '000000')[:6]))
+
+
+_PTS = {}
+
+
+def _rescale(value, num, den):
+    """value * num / den rounded to nearest, halves away from zero (FFmpeg's av_rescale_q)."""
+    q, r = divmod(abs(value) * num, den)
+    q += 2 * r >= den
+    return q if value >= 0 else -q
+
+
+def frame_times(path):
+    """Sorted presentation timestamps of the first video stream in stream ticks, its time base
+    and the container start time in microseconds."""
+    key = str(path)
+    if key not in _PTS:
+        info = json.loads(subprocess.check_output([
+            'ffprobe', '-v', 'error', '-select_streams', 'v:0',
+            '-show_entries', 'stream=time_base:format=start_time', '-of', 'json', key]))
+        tb = Fraction(info['streams'][0]['time_base'])
+        start = info.get('format', {}).get('start_time')
+        start_us = _microseconds(start) if start not in (None, 'N/A') else 0
+        out = subprocess.check_output([
+            'ffprobe', '-v', 'error', '-select_streams', 'v:0',
+            '-show_entries', 'packet=pts', '-of', 'csv=p=0', key]).split()
+        ticks = sorted(int(x) for x in out if x not in (b'N/A', b''))
+        _PTS[key] = (ticks, tb, start_us)
+    return _PTS[key]
+
+
+def seek_index(times, seconds_text):
+    """Index of the frame `ffmpeg -ss seconds_text -i file -frames:v 1` returns, or None past the end.
+
+    FFmpeg parses -ss to microseconds, adds the container start time, rescales that
+    offset to the stream time base with rounding, and keeps the first frame at or after it.
+    """
+    ticks, tb, start_us = times
+    offset = _rescale(_microseconds(seconds_text) + start_us, tb.denominator, tb.numerator * 1_000_000)
+    lo, hi = 0, len(ticks)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if ticks[mid] < offset:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo if lo < len(ticks) else None
+
+
+# ---------------------------------------------------------------- forward decoders
+
+class _Captured(Exception):
+    pass
+
+
+def capture_command(fn, *args, **kwargs):
+    """The FFmpeg argv a one-frame decode function runs, without running it."""
+    real = subprocess.check_output
+
+    def record(argv, *a, **k):
+        raise _Captured(list(argv))
+
+    subprocess.check_output = record
+    try:
+        fn(*args, **kwargs)
+    except _Captured as seen:
+        return seen.args[0]
+    finally:
+        subprocess.check_output = real
+    raise ValueError(f'{fn.__name__} ran no FFmpeg command')
+
+
+def forward_command(argv):
+    """Turn a one-frame `-ss T ... -frames:v 1 -f image2pipe -c:v png -pix_fmt rgb24 ... -` decode
+    into a function of T that streams every frame from T on as raw RGB."""
+    argv = list(argv)
+    if argv[:1] != ['ffmpeg'] or argv[-1:] != ['-'] or '-ss' not in argv or '-frames:v' not in argv:
+        return None
+    i = argv.index('-frames:v')
+    del argv[i:i + 2]
+    try:
+        out = next(j for j in range(len(argv) - 1) if argv[j] == '-f' and argv[j + 1] == 'image2pipe')
+    except StopIteration:
+        return None
+    tail = argv[out:]
+    if '-pix_fmt' not in tail or tail[tail.index('-pix_fmt') + 1] != 'rgb24':
+        return None
+    argv = argv[:out] + ['-fps_mode', 'passthrough', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-']
+    ss = argv.index('-ss') + 1
+
+    def command(seconds_text):
+        run = list(argv)
+        run[ss] = seconds_text
+        return run
+    return command, argv[:ss] + ['<ss>'] + argv[ss + 1:]
+
+
+@lru_cache(maxsize=1)
+def ffmpeg_version():
+    return subprocess.check_output(['ffmpeg', '-version']).decode().splitlines()[0]
+
+
+class FrameCache:
+    """Decoded frames on disk, zstd-compressed, keyed by source file, its size and time, and the
+    exact FFmpeg command. A re-render after an edit that leaves the A-roll alone skips the grade."""
+
+    def __init__(self, root, path, template):
+        st = Path(path).stat()
+        key = json.dumps([str(Path(path).resolve()), st.st_size, st.st_mtime_ns, template,
+                          ffmpeg_version()])
+        self.dir = Path(root) / hashlib.sha256(key.encode()).hexdigest()[:24]
+        self.dir.mkdir(parents=True, exist_ok=True)
+        (self.dir / 'key.json').write_text(key)
+        self.size = None
+
+    def verified_size(self):
+        """Frame size, once a streamed frame from this cache's command matched a real seek."""
+        try:
+            meta = json.loads((self.dir / 'verified.json').read_text())
+            return tuple(meta['size'])
+        except (FileNotFoundError, ValueError, KeyError):
+            return None
+
+    def mark_verified(self, size):
+        tmp = self.dir / f'verified.{os.getpid()}.tmp'
+        tmp.write_text(json.dumps({'size': list(size)}))
+        os.replace(tmp, self.dir / 'verified.json')
+
+    def _file(self, index):
+        return self.dir / f'{index:06d}.zst'
+
+    def load(self, index):
+        try:
+            data = _zstd().decompress(self._file(index).read_bytes())
+        except Exception:          # missing, partial or corrupt: a cache miss
+            return None
+        if len(data) != self.size[0] * self.size[1] * 3:
+            return None
+        return Image.frombytes('RGB', self.size, data)
+
+    def save(self, index, data):
+        target = self._file(index)
+        if target.exists():
+            return
+        tmp = target.with_suffix(f'.{os.getpid()}.tmp')
+        tmp.write_bytes(_zstd().compress(data, 1))
+        os.replace(tmp, target)
+
+
+def _zstd():
+    from compression import zstd
+    return zstd
+
+
+class ForwardReader:
+    """One FFmpeg pipe per source, read forward. get(seconds) returns the frame a one-frame
+    seek to seconds returns; the first frame of each source is checked against a real seek."""
+
+    JUMP = 150  # frames; a longer forward jump, or any backward one, reopens the pipe
+
+    def __init__(self, path, command, size, cache=None):
+        self.path, self.command, self.size = Path(path), command, size
+        self.times = frame_times(self.path)
+        self.proc, self.index, self.frame = None, None, None
+        self.cache = cache
+        if cache:
+            cache.size = size
+
+    def _open(self, seconds_text, index):
+        self.close()
+        # stderr is dropped: closing a pipe early makes FFmpeg report a broken pipe.
+        # A stream that ends too soon raises in _read instead.
+        self.proc = subprocess.Popen(self.command(seconds_text), stdout=subprocess.PIPE,
+                                     stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, bufsize=0)
+        self.index, self.frame = index - 1, None
+
+    def _read(self):
+        n = self.size[0] * self.size[1] * 3
+        buf = bytearray(n)
+        view, got = memoryview(buf), 0
+        while got < n:
+            k = self.proc.stdout.readinto(view[got:])
+            if not k:
+                raise ValueError(f'{self.path.name}: stream ended at frame {self.index + 1}')
+            got += k
+        self.index += 1
+        data = bytes(buf)
+        if self.cache:
+            self.cache.save(self.index, data)
+        self.frame = Image.frombytes('RGB', self.size, data)
+
+    def get(self, seconds):
+        text = f'{seconds:.6f}'
+        target = seek_index(self.times, text)
+        if target is None:
+            raise ValueError(f'No frame from {self.path.name} at {text}s')
+        if self.cache and not (self.proc is not None and self.index == target and self.frame is not None):
+            hit = self.cache.load(target)
+            if hit is not None:
+                return hit
+        if self.proc is None or target < self.index or target > self.index + self.JUMP \
+                or (target == self.index and self.frame is None):
+            self._open(text, target)
+        while self.index < target:
+            self._read()
+        return self.frame.copy()
+
+    def close(self):
+        if self.proc is not None:
+            self.proc.stdout.close()
+            self.proc.kill()
+            self.proc.wait()
+            self.proc = None
+
+
+CACHE_ROOT = None
+STATE = {}   # decode key -> how this process decodes it; survives close_readers()
+
+
+def close_readers():
+    for reader in READERS.values():
+        reader.close()
+    READERS.clear()
+
+
+def decode(key, original, args, kwargs, cache):
+    """Return what original(*args, **kwargs) returns, from a forward stream once one is proven.
+
+    The first request for a source runs the build's own one-frame seek. The second opens a
+    stream at the first request's time and must reproduce that frame byte for byte; from then
+    on the stream serves every request. A source whose stream ever differs keeps using seeks.
+    """
+    path, seconds = args[0], args[1]
+    st = STATE.get(key)
+    if st is None:
+        made = forward_command(capture_command(original, *args, **kwargs))
+        if made is None:
+            STATE[key] = ('seek',)
+            return original(*args, **kwargs)
+        command, template = made
+        store = FrameCache(CACHE_ROOT, path, template) if (cache and CACHE_ROOT) else None
+        size = store.verified_size() if store else None
+        if size is None:
+            image = original(*args, **kwargs)
+            STATE[key] = ('first', command, store, seconds, image)
+            return image
+        st = STATE[key] = ('stream', command, size, store)
+    if st[0] == 'seek':
+        return original(*args, **kwargs)
+    if st[0] == 'first':
+        _, command, store, first_seconds, image = st
+        if seconds == first_seconds:
+            return image.copy()
+        reader = ForwardReader(path, command, image.size, store)
+        if reader.get(first_seconds).tobytes() != image.tobytes():
+            reader.close()
+            STATE[key] = ('seek',)
+            print(f'{Path(path).name}: streamed frame differs from a seek; using seeks', flush=True)
+            return original(*args, **kwargs)
+        if store:
+            store.mark_verified(image.size)
+        STATE[key] = ('stream', command, image.size, store)
+        READERS[key] = reader
+    if key not in READERS:
+        _, command, size, store = STATE[key]
+        READERS[key] = ForwardReader(path, command, size, store)
+    return READERS[key].get(seconds)
+
+
+def stream_sample(path, seconds, vf=None):
+    """Drop-in for build.sample(path, seconds, vf)."""
+    return decode(('sample', str(path), vf), ORIGINAL['sample'], (path, seconds, vf), {}, cache=False)
+
+
+def stream_grade_frame(source, seconds, chain, *, raster=(1080, 608)):
+    """Drop-in for the build's grade_frame(source, seconds, chain, raster=...), cached on disk."""
+    return decode(('grade', str(source), chain, tuple(raster)), ORIGINAL['grade'],
+                  (source, seconds, chain), {'raster': raster}, cache=True)
+
+
+# ---------------------------------------------------------------- face separation
+
+class FastFaceSeparation:
+    """maskedmerge(base, lutrgb(base), mask) with the mask built once by the build's own graph."""
+
+    def __init__(self, module):
+        self.module, self.tables = module, {}
+
+    def _table(self, size):
+        if size not in self.tables:
+            width, height = size
+            graph = self.module._filter_graph(width, height)
+            mask = re.search(r'(nullsrc=.*?)\[room\]', graph).group(1)
+            factor = re.search(r"lutrgb=r='([^']*)'", graph).group(1)
+            raw = subprocess.check_output([
+                'ffmpeg', '-nostdin', '-v', 'error', '-filter_complex', mask,
+                '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gbrp', '-'])
+            planes = np.frombuffer(raw, np.uint8).reshape(3, height, width)
+            if not ((planes[0] == planes[1]).all() and (planes[0] == planes[2]).all()):
+                raise ValueError('face separation mask differs by channel')
+            m = planes[0]
+            ramp = bytes(v for v in range(256) for _ in range(3))
+            lut = np.frombuffer(subprocess.check_output([
+                'ffmpeg', '-nostdin', '-v', 'error', '-f', 'rawvideo', '-pixel_format', 'rgb24',
+                '-video_size', '256x1', '-i', 'pipe:0',
+                '-vf', f"format=gbrp,lutrgb=r='{factor}':g='{factor}':b='{factor}',format=rgb24",
+                '-frames:v', '1', '-f', 'rawvideo', '-'], input=ramp), np.uint8).reshape(256, 3)[:, 0]
+            # FFmpeg 8-bit maskedmerge: (b * (255 - m) + o * m + 127) / 255, per pixel.
+            mm = np.arange(256, dtype=np.int32)[:, None]
+            bb = np.arange(256, dtype=np.int32)[None, :]
+            table = ((bb * (255 - mm) + lut.astype(np.int32)[None, :] * mm + 127) // 255).astype(np.uint8)
+            # Flat index = mask * 256 + base, one gather per channel.
+            self.tables[size] = (table.reshape(-1), (m.astype(np.intp) * 256)[:, :, None])
+        return self.tables[size]
+
+    def __call__(self, image):
+        if image.mode != 'RGB':
+            raise ValueError(f'Expected RGB for face separation, got {image.mode}')
+        flat, offset = self._table(image.size)
+        a = np.asarray(image)
+        return Image.fromarray(flat[offset + a], 'RGB')
+
+    def matches_original(self, images):
+        return all(self(im).tobytes() == ORIGINAL['face'](im).tobytes() for im in images)
+
+
+# ---------------------------------------------------------------- setup and workers
+
+def load(build_dir):
+    global build, TL
+    sys.path.insert(0, str(build_dir))
+    import build as module
+    build = module
+    TL = build.make_timeline()
+    saved = build_dir / 'timeline.json'
+    if saved.exists() and json.loads(json.dumps(TL)) != json.loads(saved.read_text()):
+        raise SystemExit('timeline drift: make_timeline() differs from timeline.json; run build.py --check first')
+    ORIGINAL['sample'] = build.sample
+    if hasattr(build, 'grade_frame'):
+        ORIGINAL['grade'] = build.grade_frame
+    if hasattr(build, 'apply_face_separation'):
+        ORIGINAL['face'] = build.apply_face_separation
+
+
+def use_fast_paths():
+    build.sample = stream_sample
+    if 'grade' in ORIGINAL:
+        build.grade_frame = stream_grade_frame
+    if 'face' in ORIGINAL:
+        fast = FastFaceSeparation(sys.modules[ORIGINAL['face'].__module__])
+        rng = np.random.default_rng(7)
+        probes = [Image.fromarray(rng.integers(0, 256, (608, 1080, 3), dtype=np.uint8), 'RGB'),
+                  Image.new('RGB', (1080, 608), (255, 255, 255))]
+        if fast.matches_original(probes):
+            build.apply_face_separation = fast
+        else:
+            print('face separation: numpy path differs from FFmpeg; keeping the original', flush=True)
+
+
+def use_original_paths():
+    build.sample = ORIGINAL['sample']
+    if 'grade' in ORIGINAL:
+        build.grade_frame = ORIGINAL['grade']
+    if 'face' in ORIGINAL:
+        build.apply_face_separation = ORIGINAL['face']
+
+
+def render_chunk(span):
+    """Compose frames a..b in order; each comes back zstd-compressed to keep memory and copying low."""
+    a, b = span
+    z = _zstd()
+    try:
+        out = []
+        for f in range(a, b):
+            im = build.compose(TL, f)
+            if im.size != (build.W, build.H) or im.mode != 'RGB':
+                raise ValueError(f'frame {f}: {im.size} {im.mode}')
+            out.append(z.compress(im.tobytes(), 1))
+        return a, out
+    finally:
+        close_readers()
+
+
+def chunks(a, b, size):
+    """Chunks that never straddle a line, so each A-roll pipe reads one take range."""
+    cuts = {a, b}
+    for line in TL.get('lines', ()):
+        for edge in line['frames']:
+            if a < edge < b:
+                cuts.add(edge)
+    cuts = sorted(cuts)
+    for lo, hi in zip(cuts, cuts[1:]):
+        for s in range(lo, hi, size):
+            yield s, min(hi, s + size)
+
+
+def encoder(out, threads):
+    target = ['-f', 'null', '-'] if out is None else ['-movflags', '+faststart', str(out)]
+    return subprocess.Popen([
+        'ffmpeg', '-y', '-v', 'error', '-f', 'rawvideo', '-pixel_format', 'rgb24',
+        '-video_size', f'{build.W}x{build.H}', '-framerate', str(build.FPS), '-i', 'pipe:0',
+        '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p',
+        '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-threads', str(threads),
+        '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
+        *target], stdin=subprocess.PIPE)
+
+
+def verify(kept):
+    """Render the kept frames through the build's own functions and compare bytes."""
+    use_original_paths()
+    try:
+        for f, data in sorted(kept.items()):
+            if build.compose(TL, f).tobytes() != data:
+                raise SystemExit(f'verify: frame {f} differs from the per-frame compose()')
+    finally:
+        use_fast_paths()
+    return len(kept)
+
+
+def prune_cache(root, keep_bytes):
+    """Drop the least recently used cache entries beyond keep_bytes."""
+    if not root.is_dir():
+        return
+    entries = []
+    for d in root.iterdir():
+        if d.is_dir():
+            files = list(d.iterdir())
+            entries.append((max((f.stat().st_mtime for f in files), default=0),
+                            sum(f.stat().st_size for f in files), d))
+    total = sum(size for _, size, _ in entries)
+    for _, size, d in sorted(entries):
+        if total <= keep_bytes:
+            break
+        for f in d.iterdir():
+            f.unlink()
+        d.rmdir()
+        total -= size
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    ap.add_argument('build_dir', type=Path)
+    target = ap.add_mutually_exclusive_group(required=True)
+    target.add_argument('--out', type=Path)
+    target.add_argument('--hash', type=Path)
+    target.add_argument('--null', action='store_true')
+    ap.add_argument('--workers', type=int, default=6)
+    ap.add_argument('--chunk', type=int, default=48)
+    ap.add_argument('--encoder-threads', type=int, default=3,
+                    help='x264 threads; 3 matches earlier exports bit for bit, more is faster with different bits')
+    ap.add_argument('--frames')
+    ap.add_argument('--verify', type=int, default=4, help='frames to recheck against the original path (0 to skip)')
+    ap.add_argument('--cache', type=Path, default=Path.home() / 'Library/Caches/stream-render',
+                    help='graded A-roll frame cache (safe to delete)')
+    ap.add_argument('--no-cache', action='store_true')
+    ap.add_argument('--cache-max-gb', type=float, default=8.0)
+    args = ap.parse_args()
+    global CACHE_ROOT
+    CACHE_ROOT = None if args.no_cache else args.cache
+    if args.out is not None and args.out.exists():
+        raise SystemExit(f'{args.out} exists; never overwrite an export')
+
+    load(args.build_dir.resolve())
+    use_fast_paths()
+    a, b = (0, TL['frames']) if not args.frames else map(int, args.frames.split(':'))
+    t0 = time.time()
+    picks = set(random.Random(11).sample(range(a, b), min(args.verify, b - a)))
+
+    enc = None if args.hash else encoder(args.out, args.encoder_threads)
+    z = _zstd()
+    digests, kept, done = [], {}, a
+    spans = list(chunks(a, b, args.chunk))
+    with get_context('fork').Pool(args.workers) as pool:
+        pending = deque()
+        it = iter(spans)
+        for span in it:
+            pending.append(pool.apply_async(render_chunk, (span,)))
+            if len(pending) >= args.workers + 1:
+                break
+        while pending:
+            start, frames = pending.popleft().get()
+            nxt = next(it, None)
+            if nxt is not None:
+                pending.append(pool.apply_async(render_chunk, (nxt,)))
+            assert start == done, (start, done)
+            for packed in frames:
+                data = z.decompress(packed)
+                if args.hash:
+                    digests.append(f'{done} {hashlib.md5(data).hexdigest()}\n')
+                else:
+                    enc.stdin.write(data)
+                if done in picks:
+                    kept[done] = data
+                done += 1
+            print(f'frame {done} / {b} at {time.time() - t0:.1f} s', flush=True)
+    if enc is not None:
+        enc.stdin.close()
+        if enc.wait() != 0:
+            raise SystemExit('encoder failed')
+    elapsed = time.time() - t0
+    if args.hash:
+        args.hash.write_text(''.join(digests))
+    checked = verify(kept)
+    if CACHE_ROOT:
+        prune_cache(CACHE_ROOT, int(args.cache_max_gb * 1e9))
+    print(f'done {b - a} frames in {elapsed:.1f} s = {(b - a) / elapsed:.2f} fps; '
+          f'{checked} frames rechecked identical against the per-frame path', flush=True)
+
+
+if __name__ == '__main__':
+    main()

@@ -67,6 +67,36 @@ class Mix(unittest.TestCase):
         self.assertEqual(info, 'pcm_f32le,48000,2')
         self.assertEqual(len(samples(out)), 120 * 1600 * 2 * 4)
 
+    def test_preview_ranges_are_exact_slices_of_the_full_mix(self):
+        raw = samples(self.run_mix('reference.wav'))
+        stride = 1600 * 2 * 4  # 48 kHz at 30 fps, stereo float32
+        for a, b in [(0, 30), (0, 90), (39, 76), (59, 60), (90, 120)]:
+            with self.subTest(start=a, stop=b):
+                got = samples(self.run_mix(f'preview-{a}-{b}.wav', '--frames', f'{a}:{b}'))
+                self.assertEqual(got, raw[a * stride:b * stride])
+
+    def test_preview_skips_future_inputs_but_keeps_limiter_context(self):
+        def plan(stop):
+            keys = {(c['file'], c.get('source_in', 0), c.get('trim')): -10 for c in self.tl['audio']['cues']}
+            return M.mix_command(self.tl, self.d / 'takes', self.d / 'sounds', self.d / 'out.wav',
+                                 peaks=keys, frames=f'0:{stop}')
+        args, log, n = plan(30)
+        self.assertNotIn(str(self.d / 'takes/b.mov'), args)
+        self.assertNotIn(str(self.d / 'sounds/click.wav'), args)
+        self.assertEqual([row[0] for row in log], ['hit1'])
+        self.assertEqual(n, 48000)
+        self.assertIn(str(self.d / 'takes/b.mov'), plan(60)[0])
+        _, hook_log, hook_n = plan(90)
+        self.assertIn('shut', [row[0] for row in hook_log])
+        self.assertEqual(hook_n, 144000)  # a cue's source_in is not the preview start
+
+    def test_bad_preview_ranges_fail_before_measuring_sounds(self):
+        with mock.patch.object(M, 'cue_peaks') as measure:
+            for span in ['', '3', '-1:30', '1.5:3', '3:3', '5:2', '0:121', '0:30:60']:
+                with self.subTest(span=span), self.assertRaises(SystemExit):
+                    M.mix_command(self.tl, self.d, self.d, self.d / 'out.wav', frames=span)
+            measure.assert_not_called()
+
     def test_parallel_peaks_equal_one_by_one_and_each_sound_measured_once(self):
         cues = self.tl['audio']['cues']
         calls = []
@@ -101,8 +131,9 @@ class Mix(unittest.TestCase):
         self.assertEqual(out.read_bytes(), b'keep')
 
     def test_frame_rate_must_divide_48k(self):
-        with self.assertRaises(SystemExit):
-            M.mix_command(dict(self.tl, fps=23.976), self.d / 'takes', self.d / 'sounds', self.d / 'y.wav', peaks={})
+        for fps in (0, -30, 23.976):
+            with self.subTest(fps=fps), self.assertRaises(SystemExit):
+                M.mix_command(dict(self.tl, fps=fps), self.d / 'takes', self.d / 'sounds', self.d / 'y.wav', peaks={})
 
     def test_unreadable_cue_names_the_file(self):
         with self.assertRaises(SystemExit) as e:

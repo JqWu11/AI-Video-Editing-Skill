@@ -174,6 +174,7 @@ Verify:
 - [ ] Alice font is available to the editing tools.
 - [ ] Audio and video compatibility.
 - [ ] Sufficient resources for rendering.
+- [ ] Word timing for captions, sound cues and pace edits: run the word-timing (speech recognition) tool and its model on a few seconds of one take. A temporary environment an earlier task installed is gone once that task closes, so check it every time. If the tool or model is missing, list its install under D as a decision, naming the package, model and where it would go, so the user answers it with this checklist instead of in the middle of the edit.
 
 Respect existing infrastructure.
 

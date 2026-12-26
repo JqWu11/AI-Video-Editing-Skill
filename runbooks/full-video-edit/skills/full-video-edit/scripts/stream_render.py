@@ -281,7 +281,9 @@ class ForwardReader:
 
     def _read(self):
         n = self.size[0] * self.size[1] * 3
-        buf = bytearray(n)
+        # Refill one RGB buffer. An incomplete read must not masquerade as the old frame.
+        buf = self.frame if self.frame is not None else bytearray(n)
+        self.frame = None
         view, got = memoryview(buf), 0
         while got < n:
             k = self.proc.stdout.readinto(view[got:])
@@ -289,10 +291,9 @@ class ForwardReader:
                 raise ValueError(f'{self.path.name}: stream ended at frame {self.index + 1}')
             got += k
         self.index += 1
-        data = bytes(buf)
         if self.cache:
-            self.cache.save(self.index, data)
-        self.frame = Image.frombytes('RGB', self.size, data)
+            self.cache.save(self.index, buf)
+        self.frame = buf
 
     def get(self, seconds):
         text = f'{seconds:.6f}'
@@ -308,7 +309,8 @@ class ForwardReader:
             self._open(text, target)
         while self.index < target:
             self._read()
-        return self.frame.copy()
+        # Materialize only the requested frame. frombytes owns its pixels, even on repeats.
+        return Image.frombytes('RGB', self.size, self.frame)
 
     def close(self):
         if self.proc is not None:

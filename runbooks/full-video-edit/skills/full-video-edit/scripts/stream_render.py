@@ -51,6 +51,7 @@ import time
 from collections import deque
 from fractions import Fraction
 from functools import lru_cache
+from itertools import islice
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -437,18 +438,23 @@ def use_original_paths():
         build.apply_face_separation = ORIGINAL['face']
 
 
-def render_chunk(span):
-    """Compose frames a..b in order; each comes back zstd-compressed to keep memory and copying low."""
+def render_chunk(span, hash_picks=None):
+    """Send the encoder compressed frames, or send hashes plus just the exact verification samples."""
     a, b = span
-    z = _zstd()
+    out, samples = [], {}
     try:
-        out = []
         for f in range(a, b):
             im = build.compose(TL, f)
             if im.size != (build.W, build.H) or im.mode != 'RGB':
                 raise ValueError(f'frame {f}: {im.size} {im.mode}')
-            out.append(z.compress(im.tobytes(), 1))
-        return a, out
+            data = im.tobytes()
+            if hash_picks is None:
+                out.append(_zstd().compress(data, 1))
+            else:
+                out.append(f'{f} {hashlib.md5(data).hexdigest()}\n')
+                if f in hash_picks:
+                    samples[f] = data
+        return a, out, samples
     finally:
         close_readers()
 
@@ -539,31 +545,28 @@ def main():
     picks = set(random.Random(11).sample(range(a, b), min(args.verify, b - a)))
 
     enc = None if args.hash else encoder(args.out, args.encoder_threads)
-    z = _zstd()
     digests, kept, done = [], {}, a
-    spans = list(chunks(a, b, args.chunk))
+    spans = chunks(a, b, args.chunk)
     with get_context('fork').Pool(args.workers) as pool:
-        pending = deque()
-        it = iter(spans)
-        for span in it:
-            pending.append(pool.apply_async(render_chunk, (span,)))
-            if len(pending) >= args.workers + 1:
-                break
+        def submit(span):
+            return pool.apply_async(render_chunk, (span, picks if args.hash else None))
+
+        pending = deque(map(submit, islice(spans, args.workers + 1)))
         while pending:
-            start, frames = pending.popleft().get()
-            nxt = next(it, None)
-            if nxt is not None:
-                pending.append(pool.apply_async(render_chunk, (nxt,)))
+            start, frames, samples = pending.popleft().get()
+            pending.extend(map(submit, islice(spans, 1)))
             assert start == done, (start, done)
-            for packed in frames:
-                data = z.decompress(packed)
-                if args.hash:
-                    digests.append(f'{done} {hashlib.md5(data).hexdigest()}\n')
-                else:
+            if args.hash:
+                digests.extend(frames)
+                kept.update(samples)
+                done += len(frames)
+            else:
+                for packed in frames:
+                    data = _zstd().decompress(packed)
                     enc.stdin.write(data)
-                if done in picks:
-                    kept[done] = data
-                done += 1
+                    if done in picks:
+                        kept[done] = data
+                    done += 1
             print(f'frame {done} / {b} at {time.time() - t0:.1f} s', flush=True)
     if enc is not None:
         enc.stdin.close()

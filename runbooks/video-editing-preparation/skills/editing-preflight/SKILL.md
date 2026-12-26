@@ -29,7 +29,7 @@ Edit and export settings are out of scope, even if the one-shot editing skill re
 
 ## PHASE 1 — UNDERSTAND THE TASK
 
-Inspect the existing conversation, project instructions, and files.
+Inspect the existing conversation, project instructions, and files. Check the tool availability part of Phase 6 before any expensive analysis. Keep one readiness record for the brief: input version, verified path, tool/model version, proof and affected line IDs. Reuse it across the checklist and handoff; refresh only changed inputs and their dependents. An earlier temporary runtime is not proof of current availability.
 
 Determine:
 - What video is being created.
@@ -174,7 +174,8 @@ Verify:
 - [ ] Alice font is available to the editing tools.
 - [ ] Audio and video compatibility.
 - [ ] Sufficient resources for rendering.
-- [ ] Word timing for captions, sound cues and pace edits: run the word-timing (speech recognition) tool and its model on a few seconds of one take. A temporary environment an earlier task installed is gone once that task closes, so check it every time. If the tool or model is missing, list its install under D as a decision, naming the package, model and where it would go, so the user answers it with this checklist instead of in the middle of the edit.
+- [ ] Cuts and timing: check `auto-editor` for silence and jump cuts and the selected word-timing tool (Faster Whisper or Cohere Transcribe 2) for the work that requires it. If a required tool or model is missing, stop the affected step, name it under C and mark its dependent lines blocked. Do not install, substitute or call Cohere. A client package alone does not verify a service or model.
+- [ ] Word timing for captions, sound cues and pace edits: when authorized and available locally, run the word-timing tool and its model on a few seconds of an approved input. Verify usable word boundaries every time, once per preflight, not once per downstream track. A missing or failed probe is not a pass. Put a genuinely unresolved choice under D as a decision, not a settled no-install rule.
 
 Respect existing infrastructure.
 
@@ -251,7 +252,7 @@ Ask:
 
 "Everything has been checked. Please review the checklist and confirm whether all required materials and decisions are ready. I will not begin editing until you explicitly approve."
 
-Only proceed when the user explicitly confirms readiness.
+Only proceed when the user explicitly confirms readiness. Pass the readiness record and exact confirmed version to `full-video-edit`. Confirmation is not styleboard approval, hook review or a full export request.
 
 If the user identifies missing items, update the checklist and repeat the validation process.
 

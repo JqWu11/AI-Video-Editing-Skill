@@ -35,6 +35,24 @@ ffmpeg -nostdin -v error -y ${IN_OPTS} -ss "$2" -i "$1" -filter_complex "[0:v]${
 '''
 
 
+# The run-per-reading measure.sh from before the one-decode version, as a reference.
+ONE_RUN_PER_READING = r'''
+in="$1"; shift
+norm="scale=out_color_matrix=bt709:out_range=tv,format=yuv444p"
+share() { ffmpeg -nostdin -v error -i "$in" -vf "${norm},lutyuv=y='$1':u=128:v=128,signalstats,metadata=print:file=-" -f null - \
+  | grep -o 'signalstats.YAVG=[0-9.]*' | sed 's/.*=//' | awk '{printf "%.2f", ($1-16)/219*100}'; }
+ffmpeg -nostdin -v error -i "$in" -vf "${norm},signalstats,metadata=print:file=-" -f null - | tr ' ' '\n' \
+  | grep -E 'signalstats.(YMIN|YLOW|YAVG|YHIGH|YMAX|SATAVG)=' | sed 's/lavfi.signalstats.//' \
+  | awk -F= '{s[$1]+=$2;n[$1]++} END{printf "frame: YMIN %.0f YLOW %.0f YAVG %.0f YHIGH %.0f YMAX %.0f SATAVG %.1f", s["YMIN"]/n["YMIN"], s["YLOW"]/n["YLOW"], s["YAVG"]/n["YAVG"], s["YHIGH"]/n["YHIGH"], s["YMAX"]/n["YMAX"], s["SATAVG"]/n["SATAVG"]}'
+echo " clipped% $(share 'if(gte(val,235),235,16)') crushed% $(share 'if(lte(val,17),235,16)')"
+for c in "$@"; do
+  ffmpeg -nostdin -v error -i "$in" -vf "${norm},crop=${c},signalstats,metadata=print:file=-" -f null - | tr ' ' '\n' \
+  | grep -E 'signalstats.(YAVG|YHIGH|YMAX|UAVG|VAVG)=' | sed 's/lavfi.signalstats.//' \
+  | awk -F= -v c="$c" '{s[$1]+=$2;n[$1]++} END{u=s["UAVG"]/n["UAVG"]-128; v=s["VAVG"]/n["VAVG"]-128; h=atan2(v,u)*180/3.14159265; if(h<0)h+=360; printf "patch %s: Y %.0f YHIGH %.0f YMAX %.0f hue %.1f chroma %.1f\n", c, s["YAVG"]/n["YAVG"], s["YHIGH"]/n["YHIGH"], s["YMAX"]/n["YMAX"], h, sqrt(u*u+v*v)}'
+done
+'''
+
+
 def recipe(name):
     """The fenced bash block in SKILL.md whose comment line starts with `# name`."""
     for block in re.findall(r'```bash\n(.*?)```', SKILL.read_text(), re.S):
@@ -68,6 +86,12 @@ class Recipes(unittest.TestCase):
         path.write_text(script)
         subprocess.run(['bash', str(path), *map(str, args)], check=True, env=self.env)
 
+    def output(self, script, *args):
+        path = self.d / 'run.sh'
+        path.write_text(script)
+        return subprocess.run(['bash', str(path), *map(str, args)], check=True, env=self.env,
+                              capture_output=True, text=True).stdout
+
     def test_stills_match_one_run_per_grade(self):
         out = self.d / 'stills'
         out.mkdir()
@@ -84,6 +108,18 @@ class Recipes(unittest.TestCase):
         out.mkdir()
         self.bash(recipe('stills.sh'), self.clip, 1.0, out, self.d / 'natural.txt')
         self.assertTrue((out / 'natural.png').stat().st_size > 0)
+
+    def test_measure_reads_the_same_in_one_run(self):
+        png = self.d / 'measure.png'
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                        'testsrc2=s=640x360,drawbox=x=0:y=0:w=120:h=90:color=white:t=fill,'
+                        'drawbox=x=500:y=260:w=140:h=100:color=black:t=fill',
+                        '-frames:v', '1', str(png)], check=True)
+        for patches in ([], ['60:40:300:150', '100:80:20:250', '40:40:0:0']):
+            new = self.output(recipe('measure.sh'), png, *patches)
+            self.assertEqual(new, self.output(ONE_RUN_PER_READING, png, *patches))
+            self.assertEqual(len(new.splitlines()), 1 + len(patches))
+            self.assertNotIn(' 0.00', new.splitlines()[0].split('clipped%')[1])  # both masks see pixels
 
     def test_scan_samples_before_the_conversion_with_the_same_readings(self):
         scan = recipe('scan.sh')

@@ -14,8 +14,8 @@ the imported module with exact equivalents:
   request for time t returns the frame a seek to t returns: the first frame
   whose presentation time is at or after t (checked bit for bit against real
   seeks before it is trusted);
-* the face-separation mask is computed by FFmpeg once and applied with numpy,
-  using maskedmerge's own rounding.
+* FFmpeg computes the face-separation mask and tone curve once per size.
+  Pillow composites them with the same integer rounding as maskedmerge.
 
 compose() still decides every layer, timing and branch, so the output frames
 are byte-identical to the per-frame path. `--verify N` re-renders N spread-out
@@ -368,30 +368,27 @@ class FastFaceSeparation:
             raw = subprocess.check_output([
                 'ffmpeg', '-nostdin', '-v', 'error', '-filter_complex', mask,
                 '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'gbrp', '-'])
-            planes = np.frombuffer(raw, np.uint8).reshape(3, height, width)
-            if not ((planes[0] == planes[1]).all() and (planes[0] == planes[2]).all()):
-                raise ValueError('face separation mask differs by channel')
-            m = planes[0]
+            plane = raw[:width * height]
+            if len(plane) != width * height or raw != plane * 3:
+                raise ValueError('face separation mask is incomplete or differs by channel')
             ramp = bytes(v for v in range(256) for _ in range(3))
-            lut = np.frombuffer(subprocess.check_output([
+            lut = subprocess.check_output([
                 'ffmpeg', '-nostdin', '-v', 'error', '-f', 'rawvideo', '-pixel_format', 'rgb24',
                 '-video_size', '256x1', '-i', 'pipe:0',
                 '-vf', f"format=gbrp,lutrgb=r='{factor}':g='{factor}':b='{factor}',format=rgb24",
-                '-frames:v', '1', '-f', 'rawvideo', '-'], input=ramp), np.uint8).reshape(256, 3)[:, 0]
-            # FFmpeg 8-bit maskedmerge: (b * (255 - m) + o * m + 127) / 255, per pixel.
-            mm = np.arange(256, dtype=np.int32)[:, None]
-            bb = np.arange(256, dtype=np.int32)[None, :]
-            table = ((bb * (255 - mm) + lut.astype(np.int32)[None, :] * mm + 127) // 255).astype(np.uint8)
-            # Flat index = mask * 256 + base, one gather per channel.
-            self.tables[size] = (table.reshape(-1), (m.astype(np.intp) * 256)[:, :, None])
+                '-frames:v', '1', '-f', 'rawvideo', '-'], input=ramp)
+            if len(lut) != len(ramp):
+                raise ValueError('incomplete face separation curve')
+            # point() takes one 256-entry table per band, not interleaved RGB triples.
+            self.tables[size] = ([v for i in range(3) for v in lut[i::3]], Image.frombytes('L', size, plane))
         return self.tables[size]
 
     def __call__(self, image):
         if image.mode != 'RGB':
             raise ValueError(f'Expected RGB for face separation, got {image.mode}')
-        flat, offset = self._table(image.size)
-        a = np.asarray(image)
-        return Image.fromarray(flat[offset + a], 'RGB')
+        lut, mask = self._table(image.size)
+        # Both operations use (base * (255 - mask) + dim * mask + 127) // 255.
+        return Image.composite(image.point(lut), image, mask)
 
     def matches_original(self, images):
         return all(self(im).tobytes() == ORIGINAL['face'](im).tobytes() for im in images)
@@ -427,7 +424,7 @@ def use_fast_paths():
         if fast.matches_original(probes):
             build.apply_face_separation = fast
         else:
-            print('face separation: numpy path differs from FFmpeg; keeping the original', flush=True)
+            print('face separation: Pillow path differs from FFmpeg; keeping the original', flush=True)
 
 
 def use_original_paths():

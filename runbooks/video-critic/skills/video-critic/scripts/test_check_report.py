@@ -48,8 +48,9 @@ class Check(unittest.TestCase):
         self.assertIn('N/A /100 (6 of 7 bricks scorable)', C.check(na)[0])
         fixed = na.replace('Overall: 69 /100', 'Overall: N/A /100 (6 of 7 bricks scorable)')
         self.assertEqual(C.check(fixed), [])
-        bare = fixed.replace('| Audio | N/A | Mix not heard |', '| Audio | N/A | |')
-        self.assertTrue(any('Audio Score' in p for p in C.check(bare)))
+        for placeholder in ('', 'N/A', '—'):
+            bare = fixed.replace('Mix not heard', placeholder)
+            self.assertTrue(any('Audio Score' in p for p in C.check(bare)))
 
     def test_missing_or_reordered_brick_and_bad_score(self):
         self.assertTrue(any('bricks must be' in p for p in C.check(GOOD.replace('| Angle | 6/10 | 00:05 |\n', ''))))
@@ -89,6 +90,30 @@ class Check(unittest.TestCase):
         self.assertTrue(any('Topic Score (A)' in p for p in C.check(na)))
         self.assertEqual(C.check(na.replace('N/A |', 'N/A: opening missing |')), [])
         self.assertEqual(C.check(na.replace('5/10 |  |', '5/10 | No opening available |')), [])
+
+    def test_recheck_times_use_their_own_clip_even_outside_the_scores_table(self):
+        rows = '\n'.join(f'| {b} | 7/10 | 5/10 | 00:10 | 00:45 |' for b in C.BRICKS)
+        text = ('Duration (Old): 00:12.125\nDuration (New): 01:00\n\n'
+                '| Brick | Score (Old) | Score (New) | Best evidence (Old) | Best evidence (New) |\n'
+                f'| --- | --- | --- | --- | --- |\n{rows}\n\nOverall (Old): 70 /100\nOverall (New): 50 /100\n\n')
+        # Only changed bricks appear in this matrix; it is not another score table.
+        matrix = ('| Brick | Before (Old) | After (New) | Status |\n| --- | :--- | ---: | --- |\n'
+                  '| Hook | 00:12.125 | 00:44 | fixed |\n')
+        self.assertEqual(C.check(text + matrix), [])
+        for table in (matrix, matrix.replace('Brick', 'Issue'), '\n'.join(s.strip('|') for s in matrix.splitlines())):
+            with self.subTest(table=table):
+                self.assertTrue(any('past duration (Old)' in p for p in C.check(text + table.replace('12.125', '12.126'))))
+        self.assertTrue(C.check(text.replace('Best evidence (Old)', 'Best evidence (Typo)')))
+        self.assertTrue(C.check(text.replace('00:10', '', 1)))
+
+    def test_numeric_evidence_cannot_be_blank_or_shift_to_a_different_cell(self):
+        for bad in ('', '—', 'N/A', '00:07 | 00:08'):
+            with self.subTest(cell=bad):
+                self.assertTrue(C.check(GOOD.replace('00:05', bad)))
+        self.assertTrue(C.check(GOOD.replace(' | 00:05 |', ' |')))
+        self.assertEqual(C.check(GOOD.replace('00:05', r'00:05 A \| B')), [])
+        self.assertEqual(C.check(GOOD.replace('9/10 | 00:41 |', 'N/A: no audio ||')
+                                .replace('69 /100', 'N/A /100 (6 of 7 bricks scorable)')), [])
 
     def test_cli(self):
         import tempfile

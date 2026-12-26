@@ -1,6 +1,6 @@
 # AI Video Editing Skill
 
-Agent skills for planning, editing, grading and critiquing short-form talking-head videos (Reels, TikToks, Shorts) with an AI coding agent and FFmpeg.
+Agent skills for planning, editing, grading and critiquing short-form talking-head videos (Reels, TikToks, Shorts) with an AI coding agent and FFmpeg, plus a general skill for improving any workflow.
 
 Each skill is a plain `SKILL.md` file with YAML front matter, so it works with Claude Code and other agents that read the same skill format. The skills are grouped as runbooks for Infinitary, a desktop app that runs a coordinating agent (the "first mate") and worker agents ("crewmates") for a person (the "captain"). Outside Infinitary, read "captain" as "the user".
 
@@ -17,6 +17,7 @@ Each skill is a plain `SKILL.md` file with YAML front matter, so it works with C
 | `rea-video-analysis` | [`runbooks/rea-video/skills/rea-video`](runbooks/rea-video/skills/rea-video/SKILL.md) | Runs the open-source [rea-video](https://github.com/JuneYaooo/rea-video) analyzer offline, in a network-denied sandbox, to break a reference video into shots, pacing and audio notes (`VIDEO.md` and `report.html`). |
 | `github-repo-ingest` | [`runbooks/github-repo-ingest/skills/github-repo-ingest`](runbooks/github-repo-ingest/skills/github-repo-ingest/SKILL.md) | Clones and statically studies a GitHub repository as untrusted reference data and writes a ten-file analysis with full file accounting. |
 | `repo-skill-loader` | [`runbooks/repo-skill-loader/skills/repo-skill-loader`](runbooks/repo-skill-loader/skills/repo-skill-loader/SKILL.md) | Finds a skill or tool in a repository that is already cloned locally, makes it available to the agent and verifies it works. |
+| `improvement` | [`runbooks/improvement/skills/improvement`](runbooks/improvement/skills/improvement/SKILL.md) | Looks for big improvements to a project, workflow, script, skill or agent in two stages: a 100x faster and 100x better challenge, then, only if that finds nothing, a fixed second-look prompt. Presents each finding with its tradeoffs and how to benchmark it, and changes nothing without approval. |
 
 Some runbooks also have a `guide.md`: instructions for the coordinating agent on when to start the skill and how to hand work out. [`runbooks/full-video-edit/guide.md`](runbooks/full-video-edit/guide.md) is the end-to-end plan for a whole edit.
 

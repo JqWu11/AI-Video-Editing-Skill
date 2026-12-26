@@ -36,8 +36,9 @@ Usage:
 --out encodes H.264 with the same settings the earlier exports used
 (rawvideo rgb24 -> yuv420p BT.709 limited, libx264 medium CRF 18, 3 threads),
 picture only; mix and mux the audio as before. --hash writes one md5 per raw
-frame and --null encodes to nothing, for checks and benchmarks. Only render a
-deliverable video when the captain asks for one.
+frame and --null encodes to nothing, for checks and benchmarks. Outputs appear
+at a new path only after verification succeeds. Only render a deliverable video
+when the captain asks for one.
 """
 import argparse
 import hashlib
@@ -46,11 +47,14 @@ import os
 import random
 import re
 import shutil
-import subprocess
+import signal
 import stat
+import subprocess
 import sys
+import tempfile
 import time
 from collections import deque
+from contextlib import nullcontext
 from fractions import Fraction
 from functools import lru_cache
 from itertools import islice
@@ -501,7 +505,7 @@ def chunks(a, b, size):
 def encoder(out, threads):
     target = ['-f', 'null', '-'] if out is None else ['-movflags', '+faststart', str(out)]
     return subprocess.Popen([
-        'ffmpeg', '-y', '-v', 'error', '-f', 'rawvideo', '-pixel_format', 'rgb24',
+        'ffmpeg', '-n', '-v', 'error', '-f', 'rawvideo', '-pixel_format', 'rgb24',
         '-video_size', f'{build.W}x{build.H}', '-framerate', str(build.FPS), '-i', 'pipe:0',
         '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p',
         '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-threads', str(threads),
@@ -605,19 +609,39 @@ def main():
     args = ap.parse_args()
     global CACHE_ROOT
     CACHE_ROOT = None if args.no_cache else args.cache
-    if args.out is not None and args.out.exists():
-        raise SystemExit(f'{args.out} exists; never overwrite an export')
-
+    target = args.out or args.hash
+    if target and (target.exists() or target.is_symlink()):
+        raise SystemExit(f'{target} exists; never overwrite an export')
+    if args.chunk < 1 or args.workers < 1 or args.verify < 0:
+        ap.error('workers and chunk must be positive; verify must be nonnegative')
     load(args.build_dir.resolve())
+    a, b = 0, TL['frames']
+    if args.frames is not None:
+        if not re.fullmatch(r'[0-9]+:[0-9]+', args.frames):
+            ap.error('--frames must be A:B (end exclusive)')
+        a, b = map(int, args.frames.split(':'))
+    if not 0 <= a < b <= TL['frames']:
+        ap.error('--frames must be a nonempty range inside the timeline')
+
+    # Keep partial pictures and unverified hashes away from the requested path.
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix='.render-') if target else nullcontext() as d:
+        staged = Path(d) / target.name if target else None
+        elapsed, checked = render(args, a, b, staged)
+        if target:
+            os.link(staged, target)  # same filesystem; fails if another writer won the race
+    print(f'done {b - a} frames in {elapsed:.1f} s = {(b - a) / elapsed:.2f} fps; '
+          f'{checked} frames rechecked identical against the per-frame path', flush=True)
+
+
+def render(args, a, b, staged):
     use_fast_paths()
-    a, b = (0, TL['frames']) if not args.frames else map(int, args.frames.split(':'))
     t0 = time.time()
     picks = set(random.Random(11).sample(range(a, b), min(args.verify, b - a)))
 
-    enc = None if args.hash else encoder(args.out, args.encoder_threads)
+    sink = nullcontext() if args.hash else encoder(staged, args.encoder_threads)
     digests, kept, done = [], {}, a
     spans = chunks(a, b, args.chunk)
-    with get_context('fork').Pool(args.workers) as pool:
+    with sink as enc, get_context('fork').Pool(args.workers) as pool:
         def submit(span):
             return pool.apply_async(render_chunk, (span, picks if args.hash else None))
 
@@ -638,19 +662,27 @@ def main():
                         kept[done] = data
                     done += 1
             print(f'frame {done} / {b} at {time.time() - t0:.1f} s', flush=True)
-    if enc is not None:
-        enc.stdin.close()
-        if enc.wait() != 0:
-            raise SystemExit('encoder failed')
+        # Pool.__exit__ terminates live workers. Let successful workers exit normally
+        # instead of interrupting their finalizers with the cancellation handler.
+        pool.close()
+        pool.join()
+    if enc is not None and enc.returncode != 0:
+        raise SystemExit('encoder failed')
+    if done != b or kept.keys() != picks:
+        raise SystemExit('incomplete frame range or verification samples')
     elapsed = time.time() - t0
-    if args.hash:
-        args.hash.write_text(''.join(digests))
     checked = verify(kept)
+    if args.hash:
+        staged.write_text(''.join(digests))
     if CACHE_ROOT:
         prune_cache(CACHE_ROOT, int(args.cache_max_gb * 1e9))
-    print(f'done {b - a} frames in {elapsed:.1f} s = {(b - a) / elapsed:.2f} fps; '
-          f'{checked} frames rechecked identical against the per-frame path', flush=True)
+    return elapsed, checked
+
+
+def cancel(signum, frame):
+    raise SystemExit(128 + signum)  # let the staging and encoder contexts unwind
 
 
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, cancel)
     main()

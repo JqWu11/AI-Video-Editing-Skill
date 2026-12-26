@@ -413,15 +413,91 @@ class HashTransport(unittest.TestCase):
                 self.assertEqual(samples, {f: raw[f] for f in picks & raw.keys()})
 
 
+class Publication(unittest.TestCase):
+    def invoke(self, target, *options):
+        argv = ['stream_render.py', '.', '--hash', str(target), '--no-cache', *options]
+        with mock.patch.object(sys, 'argv', argv), mock.patch.object(sr, 'load'), \
+                mock.patch.object(sr, 'TL', {'frames': 8}), mock.patch.object(sr, 'CACHE_ROOT'), \
+                mock.patch.object(sys, 'stderr', io.StringIO()):
+            sr.main()
+
+    def test_never_overwrites_a_hash_or_a_dangling_link(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sr, 'render') as render:
+            dest = Path(d) / 'frames.md5'
+            dest.write_bytes(b'keep')
+            with self.assertRaises(SystemExit):
+                self.invoke(dest)
+            self.assertEqual(dest.read_bytes(), b'keep')
+            link = Path(d) / 'link'
+            link.symlink_to(Path(d) / 'absent')
+            with self.assertRaises(SystemExit):
+                self.invoke(link)
+            self.assertTrue(link.is_symlink())
+            self.assertFalse(link.exists())
+            render.assert_not_called()
+
+    def test_racing_writer_wins_without_leaving_staging_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            dest = Path(d) / 'frames.md5'
+            def race(args, a, b, staged):
+                staged.write_bytes(b'new')
+                self.assertFalse(dest.exists())
+                dest.write_bytes(b'keep')
+                return 1, 4
+            with mock.patch.object(sr, 'render', race), self.assertRaises(FileExistsError):
+                self.invoke(dest)
+            self.assertEqual(dest.read_bytes(), b'keep')
+            self.assertEqual(list(Path(d).iterdir()), [dest])
+
+    def test_rejects_invalid_ranges_and_chunk_sizes_before_render(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sr, 'render') as render:
+            for flag, value in [('--frames', '8:8'), ('--frames', '0:9'), ('--frames', '-1:2'),
+                                ('--frames', ''), ('--chunk', '-1'), ('--workers', '0'), ('--verify', '-1')]:
+                with self.subTest(value=value), self.assertRaises(SystemExit):
+                    self.invoke(Path(d) / 'out.md5', flag, value)
+            render.assert_not_called()
+            self.assertFalse(list(Path(d).iterdir()))
+
+    def test_success_drains_pool_before_automatic_termination(self):
+        args = SimpleNamespace(workers=2, chunk=1, verify=0, hash=True)
+        ctx = mock.MagicMock()
+        pool = ctx.Pool.return_value.__enter__.return_value
+        pool.apply_async.return_value.get.return_value = (0, ['hash'], {})
+        with mock.patch.object(sr, 'get_context', return_value=ctx), mock.patch.object(sr, 'TL', {}), \
+                mock.patch.object(sr, 'CACHE_ROOT', None), mock.patch.object(sr, 'use_fast_paths'), \
+                mock.patch.object(sr, 'verify', return_value=0):
+            sr.render(args, 0, 1, mock.Mock())
+        self.assertEqual(pool.method_calls[-2:], [mock.call.close(), mock.call.join()])
+
+    def test_verification_failure_publishes_neither_video_nor_hash(self):
+        with tempfile.TemporaryDirectory() as d:
+            build = Path(d, 'build.py')
+            build.write_text('''import os
+from PIL import Image
+W, H, FPS = 64, 48, 30
+parent = os.getpid()
+def make_timeline(): return {'frames': 4}
+def sample(*args): raise AssertionError
+def compose(tl, frame): return Image.new('RGB', (W, H), (int(os.getpid() == parent), 0, 0))
+''')
+            for flag, name in [('--hash', 'check.md5'), ('--out', 'check.mp4')]:
+                r = subprocess.run([sys.executable, '-B', HERE / 'stream_render.py', d, flag, Path(d, name),
+                                    '--workers', '1', '--verify', '1', '--no-cache'], capture_output=True, text=True)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn('differs from the per-frame compose()', r.stderr)
+                self.assertEqual(list(Path(d).iterdir()), [build])
+
+
 class EndToEnd(Media):
     def test_hash_mode_matches_per_frame_compose(self):
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             (d / 'build.py').write_text(BUILD.format(clips=[str(self.vfr), str(self.cfr), str(self.ntsc)]))
             out = d / 'frames.md5'
-            subprocess.run([sys.executable, '-B', str(HERE / 'stream_render.py'), str(d), '--hash', str(out),
-                            '--workers', '3', '--chunk', '10', '--verify', '3', '--no-cache'],
-                           check=True, capture_output=True)
+            r = subprocess.run([sys.executable, '-B', str(HERE / 'stream_render.py'), str(d), '--hash', str(out),
+                                '--workers', '3', '--chunk', '10', '--verify', '3', '--no-cache'],
+                               check=True, capture_output=True)
+            self.assertNotIn(b'SystemExit: 143', r.stderr)
             sys.path.insert(0, str(d))
             try:
                 import build as fake

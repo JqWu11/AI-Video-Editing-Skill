@@ -65,6 +65,31 @@ class Check(unittest.TestCase):
         self.assertEqual(C.check(text), ['missing "Overall (B): 50 /100"'])
         self.assertEqual(C.check(text + 'Overall (B): 50 /100\n'), [])
 
+    def test_fractional_timestamp_boundaries(self):
+        for limit in ('00:42', '01:00:42'):
+            text = GOOD.replace('Duration: 00:42', f'Duration: {limit}.150').replace('00:41', f'{limit}.15')
+            self.assertEqual(C.check(text), [])
+            self.assertTrue(C.check(text.replace(f'{limit}.15 |', f'{limit}.151 |')))
+
+    def test_duplicate_claims_cannot_hide_a_mismatch(self):
+        for extra in ('Overall: 12 /100', 'Duration: 01:20', GOOD):
+            with self.subTest(extra=extra):
+                self.assertTrue(any('duplicate' in p for p in C.check(GOOD + extra)))
+
+    def test_each_input_owns_its_time_and_coverage(self):
+        rows = '\n'.join(f'| {b} | 7/10 | 5/10 | 00:20 | 00:50 |' for b in C.BRICKS)
+        text = ('Duration (A): 00:30\nDuration (B): 01:00\n\n'
+                '| Brick | Score (A) | Score (B) | Best evidence (A) | Best evidence (B) |\n'
+                f'| --- | --- | --- | --- | --- |\n{rows}\n\nOverall (A): 70 /100\nOverall (B): 50 /100\n')
+        self.assertEqual(C.check(text + 'Shared note at 00:55.'), [])
+        self.assertTrue(C.check(text.replace('00:20', '00:30.001', 1)))
+        self.assertTrue(C.check(text.replace('Duration (A): 00:30', '')))
+        self.assertTrue(C.check(text.replace('Score (B)', 'Score (A)')))
+        na = text.replace('7/10 | 5/10 | 00:20', 'N/A | 5/10 | ', 1).replace('70 /100', 'N/A /100 (6 of 7 bricks scorable)')
+        self.assertTrue(any('Topic Score (A)' in p for p in C.check(na)))
+        self.assertEqual(C.check(na.replace('N/A |', 'N/A: opening missing |')), [])
+        self.assertEqual(C.check(na.replace('5/10 |  |', '5/10 | No opening available |')), [])
+
     def test_cli(self):
         import tempfile
         with tempfile.NamedTemporaryFile('w', suffix='.md', delete=False) as f:
@@ -86,6 +111,8 @@ class Links(unittest.TestCase):
         text = (HERE.parent / 'references/reports.md').read_text()
         self.assertIn('scripts/check_report.py', text)
         self.assertIn('Overall: N/A /100 (n of 7 bricks scorable)', text)
+        header, example = re.findall(r'```\n(.*?)```', text, re.S)[:2]
+        self.assertEqual(C.check(header + '\n' + example), [])
 
 
 if __name__ == '__main__':

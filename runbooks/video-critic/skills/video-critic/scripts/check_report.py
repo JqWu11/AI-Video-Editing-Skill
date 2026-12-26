@@ -9,12 +9,13 @@ from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 
 BRICKS = ['Topic', 'Angle', 'Hook', 'Story structure', 'Visual format', 'Key visuals', 'Audio']
-TIME = re.compile(r'(?<![\d:])(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(?:\.\d+)?(?![\d:])')
+TIME = re.compile(r'(?<![\d:])(\d{1,2}):([0-5]\d)(?::([0-5]\d))?(\.\d+)?(?![\d:])')
 
 
 def seconds(m):
     a, b, c = m.group(1), m.group(2), m.group(3)
-    return int(a) * 3600 + int(b) * 60 + int(c) if c else int(a) * 60 + int(b)
+    whole = int(a) * 3600 + int(b) * 60 + int(c) if c else int(a) * 60 + int(b)
+    return whole + Decimal(m.group(4)) if m.group(4) else whole
 
 
 def overall(scores):
@@ -25,67 +26,106 @@ def overall(scores):
     return f'{int((Decimal(100 * sum(known)) / 70).quantize(Decimal(1), ROUND_HALF_UP))} /100'
 
 
+def cells(line):
+    return [c.strip() for c in re.split(r'(?<!\\)\|', line.strip().strip('|'))]
+
+
 def tables(lines):
-    """Each Markdown table whose first header cell is Brick, as (header cells, rows of cells)."""
-    out, i = [], 0
+    """Yield each scores table with one-based line numbers for evidence checks."""
+    i = 0
     while i < len(lines):
-        cells = [c.strip() for c in lines[i].strip().strip('|').split('|')]
-        if lines[i].lstrip().startswith('|') and cells[0] == 'Brick':
-            rows, i = [], i + 2
+        if lines[i].lstrip().startswith('|') and (header := cells(lines[i]))[0] == 'Brick':
+            i += 2
+            rows = []
             while i < len(lines) and lines[i].lstrip().startswith('|'):
-                rows.append([c.strip() for c in lines[i].strip().strip('|').split('|')])
+                rows.append((i + 1, cells(lines[i])))
                 i += 1
-            out.append((cells, rows))
+            yield header, rows
         else:
             i += 1
-    return out
+
+
+def headers(lines, problems):
+    """Index once; don't let one clip or a duplicate header hide another's limit."""
+    durations, totals = {}, {}
+    for n, line in enumerate(lines, 1):
+        m = re.fullmatch(r'(Duration|Overall)(?: \((.+?)\))?:\s*(.*)', line.strip())
+        if not m:
+            continue
+        field, label, value = m[1], m[2] or '', m[3]
+        dest = durations if field == 'Duration' else totals
+        if label in dest:
+            problems.append(f'line {n}: duplicate {field} for {label or "the video"}')
+        elif field == 'Overall':
+            dest[label] = value
+        elif stamp := TIME.match(value):
+            dest[label] = seconds(stamp)
+        else:
+            problems.append(f'line {n}: invalid duration')
+
+    return durations, totals
 
 
 def check(text):
     problems = []
     lines = text.splitlines()
-    columns = {}
+    durations, totals = headers(lines, problems)
+    columns, scoped = {}, {}
     for header, rows in tables(lines):
-        names = [r[0].strip('* ') for r in rows]
+        names = [row[0].strip('* ') for _, row in rows]
         if names != BRICKS:
             problems.append(f'bricks must be {", ".join(BRICKS)} once each in that order; found {", ".join(names)}')
+        labels = [m[1] if (m := re.search(r' \(([^()]+)\)$', h)) else '' for h in header]
+        for n, row in rows:
+            scoped[n] = (row, labels)
         for j, h in enumerate(header):
-            m = re.fullmatch(r'Score(?: \((.+)\))?', h)
-            if not m:
+            if not re.fullmatch(r'Score(?: \([^)]+\))?', h):
                 continue
-            label, scores = m.group(1) or '', []
-            for name, row in zip(names, rows):
+            label, scores = labels[j], []
+            if label in columns:
+                problems.append(f'duplicate score column: {h}')
+            # A neighboring clip's score or evidence cannot explain this clip's N/A.
+            evidence = [i for i, title in enumerate(header) if labels[i] == label and
+                        re.search(r'\b(evidence|reason|notes?)\b', title.split(' (')[0], re.I)]
+            for name, (_, row) in zip(names, rows):
                 cell = row[j] if j < len(row) else ''
                 s = re.fullmatch(r'(\d+)\s*/\s*10', cell)
                 if s and int(s.group(1)) <= 10:
                     scores.append(int(s.group(1)))
-                elif re.match(r'N/A\b', cell) and (cell[3:].strip(' :-—') or any(c.strip() for c in row[j + 1:])):
-                    scores.append(None)
-                else:
+                    continue
+                note = cell[3:] + ' '.join(row[i] for i in evidence if i < len(row))
+                if not re.match(r'N/A\b', cell) or not any(c.isalpha() for c in note):
                     problems.append(f'{name} {h}: "{cell}" is not N/10 (0 to 10) or N/A with the missing evidence')
-                    scores.append(None)
+                scores.append(None)
             columns[label] = scores
     if not columns:
         problems.append('no scores table (a table whose first column is Brick and has a Score column)')
+    for label in sorted((durations.keys() | totals.keys()) - columns.keys()):
+        problems.append(f'missing score column for {label or "the video"}')
     for label, scores in columns.items():
-        name = f'Overall ({label}):' if label else 'Overall:'
-        found = [l.split(':', 1)[1].strip() for l in lines if l.strip().startswith(name)]
+        suffix = f' ({label})' if label else ''
+        if label not in durations:
+            problems.append(f'missing a "Duration{suffix}: MM:SS" header line')
+        name = f'Overall{suffix}:'
         want = overall(scores)
-        if not found:
+        if label not in totals:
             problems.append(f'missing "{name} {want}"')
-        elif found[0] != want:
-            problems.append(f'{name} says "{found[0]}"; rubric v1 gives "{want}"')
-    durations = [seconds(m) for l in lines if re.match(r'Duration( \(.+\))?:', l.strip()) for m in [TIME.search(l)] if m]
-    if not durations:
-        problems.append('missing a "Duration: MM:SS" header line')
-    else:
-        longest = max(durations)
-        for n, l in enumerate(lines, 1):
-            if re.match(r'(Date|Duration)\b', l.strip()):
+        elif totals[label] != want:
+            problems.append(f'{name} says "{totals[label]}"; rubric v1 gives "{want}"')
+
+    if durations:
+        longest = max(durations.values())
+        for n, line in enumerate(lines, 1):
+            if ':' not in line or re.match(r'(Date|Duration)(?: \(.+?\))?:', line.strip()):
                 continue
-            for m in TIME.finditer(l):
-                if seconds(m) > longest:
-                    problems.append(f'line {n}: {m.group(0)} is past the longest duration')
+            row, labels = scoped.get(n, ([line], []))
+            for i, cell in enumerate(row):
+                label = labels[i] if i < len(labels) else ''
+                limit = durations.get(label, longest)
+                for m in TIME.finditer(cell):
+                    if seconds(m) > limit:
+                        where = f'duration ({label})' if label in durations and label else 'the longest duration'
+                        problems.append(f'line {n}: {m.group(0)} is past {where}')
     return problems
 
 

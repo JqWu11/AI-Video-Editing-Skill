@@ -29,13 +29,17 @@ One table, the seven bricks in rubric order, one row each:
 | Brick | Score | Best evidence |
 | --- | --- | --- |
 | Topic | 7/10 | 00:01–00:04 names the problem in the first line |
-| ... | | |
-| Audio | N/A | Original mix not heard: only the transcript was available |
+| Angle | 6/10 | 00:04 distinguishes this approach |
+| Hook | 8/10 | 00:01 shows the result |
+| Story structure | 5/10 | 00:20 repeats the setup |
+| Visual format | 7/10 | 00:30 keeps the demonstration readable |
+| Key visuals | 6/10 | 00:35 shows the comparison |
+| Audio | N/A | Original mix not heard: only the transcript was available for audio |
 
-Overall: 64 /100
+Overall: N/A /100 (6 of 7 bricks scorable)
 ```
 
-Write a score as `N/10`, or `N/A` followed by the missing evidence. With any N/A, write `Overall: N/A /100 (n of 7 bricks scorable)`. For COMPARE and BENCHMARK, give each input a `Score (A)` column and an `Overall (A):` line with the same label.
+Write a score as `N/10`, or `N/A` followed by the missing evidence. With any N/A, write `Overall: N/A /100 (n of 7 bricks scorable)`. For COMPARE and BENCHMARK, use the same label for each input’s `Duration (A):`, `Score (A)`, `Best evidence (A)` and `Overall (A):`. Use each label once per field. Give a missing-evidence reason in the N/A cell or that input’s evidence column, not a neighboring clip’s column. Keep fractional seconds when they matter, for example `00:03.120`.
 
 ## What each mode adds
 
@@ -45,4 +49,4 @@ Write a score as `N/10`, or `N/A` followed by the missing evidence. With any N/A
 
 ## Verification readback
 
-After saving, run `python3 -B scripts/check_report.py REPORT.md` from the skill folder. It checks that the seven bricks appear once each in order, each score is a whole number from 0 to 10 or N/A with a reason, every overall follows the rubric's formula and coverage rule, and no timestamp runs past the longest duration. Fix the file and run it again until it prints `ok`. Then read the saved file once from top to bottom, checking every quote against the transcript. Return the top findings, the report path and that the check passed.
+After saving, run `python3 -B scripts/check_report.py REPORT.md` from the skill folder. It checks that the seven bricks appear once each in order, each score is a whole number from 0 to 10 or N/A with a reason, every overall follows the rubric's formula and coverage rule, and timestamps in labeled columns respect that clip’s duration. Unlabeled prose uses the longest duration. Fix the file and run it again until it prints `ok`. Then read the saved file once from top to bottom, checking every quote against the transcript. Return the top findings, the report path and that the check passed.

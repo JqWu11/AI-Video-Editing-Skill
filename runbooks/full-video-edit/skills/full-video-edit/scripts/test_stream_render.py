@@ -11,6 +11,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -287,6 +289,22 @@ def compose(tl, f):
     im.paste(a, (0, 0)); im.paste(b, (32, 0))
     return im
 '''
+
+
+class HashTransport(unittest.TestCase):
+    def test_only_requested_samples_cross_the_worker_boundary(self):
+        def compose(tl, frame):
+            return Image.new('RGB', (10, 8), (frame, 2, 3))
+
+        build = SimpleNamespace(compose=compose, W=10, H=8)
+        raw = {f: compose(None, f).tobytes() for f in range(7, 11)}
+        expected = [f'{f} {hashlib.md5(data).hexdigest()}\n' for f, data in raw.items()]
+        with mock.patch.object(sr, 'build', build), mock.patch.object(sr, '_zstd', side_effect=AssertionError):
+            for picks in (set(), {6, 8, 10, 11}, set(raw)):
+                start, lines, samples = sr.render_chunk((7, 11), picks)
+                self.assertEqual(start, 7)
+                self.assertEqual(lines, expected)
+                self.assertEqual(samples, {f: raw[f] for f in picks & raw.keys()})
 
 
 class EndToEnd(Media):

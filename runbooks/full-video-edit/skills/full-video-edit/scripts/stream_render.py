@@ -460,14 +460,6 @@ def use_fast_paths():
             print('face separation: Pillow path differs from FFmpeg; keeping the original', flush=True)
 
 
-def use_original_paths():
-    build.sample = ORIGINAL['sample']
-    if 'grade' in ORIGINAL:
-        build.grade_frame = ORIGINAL['grade']
-    if 'face' in ORIGINAL:
-        build.apply_face_separation = ORIGINAL['face']
-
-
 def render_chunk(span, hash_picks=None):
     """Send the encoder compressed frames, or send hashes plus just the exact verification samples."""
     a, b = span
@@ -515,13 +507,21 @@ def encoder(out, threads):
 
 def verify(kept):
     """Render the kept frames through the build's own functions and compare bytes."""
-    use_original_paths()
+    if not kept:
+        return 0
+    saved = {}
     try:
+        for key, name in [('sample', 'sample'), ('grade', 'grade_frame'), ('face', 'apply_face_separation')]:
+            if key in ORIGINAL:
+                saved[name] = getattr(build, name)
+                setattr(build, name, ORIGINAL[key])
         for f, data in sorted(kept.items()):
             if build.compose(TL, f).tobytes() != data:
                 raise SystemExit(f'verify: frame {f} differs from the per-frame compose()')
     finally:
-        use_fast_paths()
+        # Restore the exact checked paths (including any fallback), not a new round of FFmpeg probes.
+        for name, path in saved.items():
+            setattr(build, name, path)
     return len(kept)
 
 

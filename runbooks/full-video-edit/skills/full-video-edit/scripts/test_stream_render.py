@@ -5,6 +5,7 @@ Run: python3 -B test_stream_render.py   (needs numpy and Pillow on PYTHONPATH)
 """
 import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -264,17 +265,61 @@ class FaceSeparation(unittest.TestCase):
 
 
 class CacheFiles(unittest.TestCase):
+    def entry(self, root, n):
+        key = json.dumps([str(n), 1000, n, ['ffmpeg'], 'fixture'])
+        d = root / hashlib.sha256(key.encode()).hexdigest()[:24]
+        d.mkdir()
+        (d / 'key.json').write_text(key)
+        (d / 'verified.json').write_text('{"size":[10,10]}')
+        (d / '000000.zst').write_bytes(b'x' * 1000)
+        for f in d.iterdir():
+            os.utime(f, (1000 + n, 1000 + n))
+        return d
+
     def test_prune_drops_least_recent_entries(self):
-        with tempfile.TemporaryDirectory() as root:
-            root = Path(root)
-            for i, name in enumerate(('old', 'mid', 'new')):
-                d = root / name
-                d.mkdir()
-                f = d / '000000.zst'
-                f.write_bytes(b'x' * 1000)
-                os.utime(f, (1000 + i, 1000 + i))
-            sr.prune_cache(root, 2000)
-            self.assertEqual(sorted(p.name for p in root.iterdir()), ['mid', 'new'])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, mid, new = [self.entry(root, n) for n in range(3)]
+            sr.prune_cache(root, sum(f.stat().st_size for d in (mid, new) for f in d.iterdir()))
+            self.assertEqual(set(root.iterdir()), {mid, new})
+            sr.prune_cache(root, 0)
+            self.assertEqual(list(root.iterdir()), [])
+
+    def test_prune_skips_foreign_linked_changed_and_in_progress_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'cache'
+            root.mkdir()
+            foreign = root / 'unrelated'
+            foreign.mkdir()
+            (foreign / 'keep').write_text('untouched')
+            (root / ('a' * 24)).symlink_to(foreign, target_is_directory=True)
+            bad, busy, linked, mixed, missing = [self.entry(root, n) for n in range(5)]
+            (bad / 'key.json').write_text('wrong key')
+            (busy / '000001.77.tmp').write_bytes(b'partial')
+            (linked / '000001.zst').symlink_to(foreign / 'keep')
+            (mixed / 'notes').write_text('not cached')
+            (missing / 'key.json').unlink()
+            def contents():
+                return {p: p.read_bytes() for p in root.rglob('*') if p.is_file()}
+            before = contents()
+            sr.prune_cache(root, 0)
+            self.assertEqual(contents(), before)
+            self.assertTrue((root / ('a' * 24)).is_symlink())
+
+    def test_prune_rechecks_a_cache_entry_before_removing_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            entry = self.entry(root, 0)
+            real = sr._cache_entry
+
+            def changed(fd, name, evict=None):
+                if evict is not None:
+                    (entry / '000001.zst').write_bytes(b'new frame')
+                return real(fd, name, evict)
+
+            with mock.patch.object(sr, '_cache_entry', changed):
+                sr.prune_cache(root, 0)
+            self.assertEqual((entry / '000001.zst').read_bytes(), b'new frame')
 
 
 BUILD = '''

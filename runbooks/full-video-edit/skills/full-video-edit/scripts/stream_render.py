@@ -46,6 +46,7 @@ import os
 import random
 import re
 import subprocess
+import stat
 import sys
 import time
 from collections import deque
@@ -492,24 +493,68 @@ def verify(kept):
     return len(kept)
 
 
+_ENTRY_NAME = re.compile(r'[0-9a-f]{24}')
+_CACHE_FILE = re.compile(r'(?:key|verified)\.json|[0-9]{6,}\.zst')
+
+
+def _cache_entry(root_fd, name, evict=None):
+    """Measure an owned entry, or remove it only if it still matches the scan."""
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+    try:
+        files, size, newest = [], 0, 0
+        with os.scandir(fd) as children:
+            for child in children:
+                info = child.stat(follow_symlinks=False)
+                if not _CACHE_FILE.fullmatch(child.name) or not stat.S_ISREG(info.st_mode):
+                    return None  # foreign content, link, or a write in progress
+                size += info.st_size
+                newest = max(newest, info.st_mtime_ns)
+                files.append(child.name)
+        if 'key.json' not in files:
+            return None
+        with os.fdopen(os.open('key.json', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd), 'rb') as key:
+            if hashlib.file_digest(key, 'sha256').hexdigest()[:24] != name:
+                return None
+        snapshot = (newest, size, os.fstat(fd).st_ino)
+        if evict is not None:
+            if snapshot != evict:
+                return None
+            for filename in files:
+                os.unlink(filename, dir_fd=fd)
+            os.rmdir(name, dir_fd=root_fd)
+        return snapshot
+    finally:
+        os.close(fd)
+
+
 def prune_cache(root, keep_bytes):
-    """Drop the least recently used cache entries beyond keep_bytes."""
-    if not root.is_dir():
+    """Evict only the renderer's own entries. Never follow links or empty an arbitrary directory."""
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
         return
-    entries = []
-    for d in root.iterdir():
-        if d.is_dir():
-            files = list(d.iterdir())
-            entries.append((max((f.stat().st_mtime for f in files), default=0),
-                            sum(f.stat().st_size for f in files), d))
-    total = sum(size for _, size, _ in entries)
-    for _, size, d in sorted(entries):
-        if total <= keep_bytes:
-            break
-        for f in d.iterdir():
-            f.unlink()
-        d.rmdir()
-        total -= size
+    try:
+        entries = []
+        for name in os.listdir(root_fd):
+            if not _ENTRY_NAME.fullmatch(name):
+                continue
+            try:
+                entry = _cache_entry(root_fd, name)
+            except OSError:
+                continue  # not a directory, inaccessible, or concurrently removed
+            if entry:
+                entries.append((entry, name))
+        total = sum(entry[1] for entry, _ in entries)
+        for entry, name in sorted(entries):
+            if total <= keep_bytes:
+                break
+            try:
+                if _cache_entry(root_fd, name, evict=entry):
+                    total -= entry[1]
+            except OSError:
+                continue
+    finally:
+        os.close(root_fd)
 
 
 def main():

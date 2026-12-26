@@ -140,6 +140,21 @@ class ForwardDecode(Media):
             sr.decode(('sample', str(self.cfr), None), self.counted, (self.cfr, i / 30, None), {}, cache=False)
         self.assertEqual(self.calls, 1)
 
+    def test_in_place_overlay_cannot_change_a_repeat_or_force_seeks(self):
+        key = ('sample', str(self.cfr), None)
+
+        def get(t):
+            return sr.decode(key, self.counted, (self.cfr, t, None), {}, cache=False)
+
+        image = get(1.0)
+        raw = image.tobytes()
+        image.paste((1, 2, 3), (0, 0, 50, 30))
+        self.assertNotEqual(image.tobytes(), raw)
+        self.assertEqual(get(1.0).tobytes(), raw)
+        self.assertEqual(get(1.1).tobytes(), seek_frame(self.cfr, 1.1).tobytes())
+        self.assertEqual(self.calls, 1)
+        self.assertEqual(sr.STATE[key][0], 'stream')
+
     def test_stream_that_differs_falls_back_to_seeks(self):
         key = ('sample', str(self.cfr), None)
         first = sr.decode(key, self.counted, (self.cfr, 1.0, None), {}, cache=False)

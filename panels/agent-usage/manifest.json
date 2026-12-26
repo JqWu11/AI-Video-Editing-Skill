@@ -1,0 +1,15 @@
+{
+  "title": "Agent usage",
+  "placement": {
+    "x": "right",
+    "y": "top"
+  },
+  "order": 0,
+  "size": "content",
+  "reads": [
+    "quota.snapshot"
+  ],
+  "sql": [
+    "v_usage_v1"
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "api": 2,
+  "title": "Daily Signal",
+  "placement": {
+    "x": "right",
+    "y": "top"
+  },
+  "size": "content",
+  "reads": [
+    "tasks.board"
+  ],
+  "cards": {
+    "choose": {
+      "view": "choose",
+      "title": "Choose today’s priorities",
+      "width": "regular"
+    }
+  },
+  "header": [
+    {
+      "id": "choose",
+      "icon": "list",
+      "label": "Choose today’s priorities",
+      "emits": "choose"
+    }
+  ],
+  "commands": [
+    {
+      "id": "choose",
+      "label": "Choose today’s priorities",
+      "emits": "choose",
+      "words": [
+        "daily",
+        "signal",
+        "focus",
+        "pick"
+      ]
+    }
+  ]
+}

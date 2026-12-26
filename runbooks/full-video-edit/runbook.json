@@ -1,0 +1,10 @@
+{
+  "id": "full-video-edit",
+  "name": "Full video edit",
+  "description": "Plan, delegate, assemble, and verify a whole-video edit after explicit preflight approval.",
+  "author": "You",
+  "version": "1.0.0",
+  "firstmate": "guide.md",
+  "firstmateWhen": "whenever the captain gives a whole-video editing brief or asks for a full edit, including REA VIDEO — FINAL SCRIPT + EDITING DIRECTIONS.",
+  "skills": "skills"
+}

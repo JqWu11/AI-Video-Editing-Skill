@@ -1,0 +1,10 @@
+{
+  "id": "github-repo-ingest",
+  "name": "GitHub repository ingest",
+  "description": "Analyze GitHub repositories as untrusted, source-linked reference data.",
+  "author": "Infinitary",
+  "version": "1.0.0",
+  "firstmate": "guide.md",
+  "firstmateWhen": "when a user supplies a GitHub repository URL or requests a repository ingest mode.",
+  "skills": "skills"
+}

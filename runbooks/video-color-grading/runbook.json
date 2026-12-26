@@ -1,0 +1,8 @@
+{
+  "id": "video-color-grading",
+  "name": "Video color grading",
+  "description": "Grade footage with the system FFmpeg: analyze frames and waveforms, show three preview grades with before and after frames, and apply a grade to the working timeline only after the captain approves it.",
+  "author": "You",
+  "version": "1.0.0",
+  "skills": "skills"
+}

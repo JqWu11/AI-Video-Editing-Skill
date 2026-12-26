@@ -1,0 +1,10 @@
+{
+  "id": "video-critic",
+  "name": "Video critic",
+  "description": "Review videos with Kallaway’s seven Idea Legos, using inspectable evidence and reusable local reports.",
+  "author": "Infinitary",
+  "version": "1.0.0",
+  "firstmate": "guide.md",
+  "firstmateWhen": "when the captain asks for a video critique, comparison, benchmark or recheck, including a request sent from the Video critic panel.",
+  "skills": "skills"
+}

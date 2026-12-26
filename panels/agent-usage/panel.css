@@ -1,0 +1,67 @@
+.agent-usage {
+  display: grid;
+  gap: var(--space-3);
+  color: var(--fg-1);
+  font-size: var(--text-sm);
+}
+
+.agent-usage-provider,
+.agent-usage-account,
+.agent-usage-spend {
+  display: grid;
+  min-width: 0;
+}
+
+.agent-usage-provider {
+  gap: var(--space-2);
+}
+
+.agent-usage-account-head,
+.agent-usage-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.agent-usage-account-head {
+  margin-bottom: var(--space-1);
+  overflow-wrap: anywhere;
+}
+
+.agent-usage-caption,
+.agent-usage-credit,
+.agent-usage-reset {
+  color: var(--fg-2);
+}
+
+.agent-usage-caption,
+.agent-usage-reset {
+  font-size: var(--text-xs);
+}
+
+.agent-usage-reset,
+.agent-usage-credit > :last-child,
+.agent-usage-amount {
+  text-align: right;
+}
+
+.agent-usage-reset,
+.agent-usage-mono,
+.agent-usage-amount {
+  font-family: var(--font-mono);
+}
+
+.agent-usage-line[data-stale] .agent-usage-reset {
+  color: var(--fg-3);
+}
+
+.agent-usage-spend {
+  border-top: 1px solid var(--line-1);
+  padding-top: var(--space-2);
+}
+
+.agent-usage-amount {
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+}

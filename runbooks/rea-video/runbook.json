@@ -1,0 +1,8 @@
+{
+  "id": "rea-video",
+  "name": "Rea-video analysis",
+  "description": "Use the pinned local rea-video workflow to analyze a video file and create a local report.",
+  "author": "Infinitary",
+  "version": "1.0.0",
+  "skills": "skills"
+}

@@ -1,0 +1,161 @@
+.daily-signal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+/* One priority and, once there are two to order, its grip at the end. */
+.daily-signal-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+}
+
+.daily-signal-row[data-movable] {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.daily-signal-grip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 20px;
+  block-size: 28px;
+  color: var(--fg-3);
+  cursor: grab;
+  opacity: 0;
+  touch-action: none;
+}
+
+.daily-signal-row:hover .daily-signal-grip,
+.daily-signal-row:focus-within .daily-signal-grip,
+.daily-signal-row[data-held] .daily-signal-grip {
+  opacity: 1;
+}
+
+.daily-signal-grip:hover {
+  color: var(--fg-2);
+}
+
+.daily-signal[data-dragging] {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.daily-signal[data-dragging] .daily-signal-grip {
+  cursor: grabbing;
+}
+
+.daily-signal[data-dragging] .daily-signal-row:not([data-held]) .daily-signal-grip,
+.daily-signal[data-dragging] .daily-signal-remove {
+  opacity: 0;
+}
+
+.daily-signal-row[data-held] {
+  opacity: 0.4;
+}
+
+/* Where the held priority would land: one 2px line, as the rail draws for a panel being moved. */
+.daily-signal-row[data-landing]::before {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  block-size: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.daily-signal-row[data-landing="before"]::before {
+  inset-block-start: -1px;
+}
+
+.daily-signal-row[data-landing="after"]::before {
+  inset-block-end: -1px;
+}
+
+.daily-signal-said {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.daily-signal-item {
+  display: grid;
+  grid-template-columns: 6px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  min-block-size: 28px;
+  /* Lines the ring and the words up with the dot and title of a task row. */
+  padding-inline-start: 6px;
+}
+
+.daily-signal-mark {
+  inline-size: 6px;
+  block-size: 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--fg-3);
+  border-radius: var(--radius-pill);
+}
+
+.daily-signal-field {
+  grid-column: 2;
+  min-inline-size: 0;
+  inline-size: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--space-1) var(--space-2) var(--space-1) 7px;
+  margin-inline-start: -7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--fg-2);
+  font-family: var(--font-ui);
+  font-size: var(--text-sm);
+  line-height: var(--leading-tight);
+  outline: none;
+  text-overflow: ellipsis;
+}
+
+.daily-signal-item-add {
+  display: block;
+  padding-block: var(--space-1);
+  padding-inline-start: 0;
+}
+
+.daily-signal-add {
+  margin-inline-start: 0;
+  padding-inline: var(--space-3);
+  padding-block: var(--space-2);
+  border-color: var(--line-1);
+  background: var(--surface-input);
+}
+
+.daily-signal-remove {
+  display: inline-flex;
+  opacity: 0;
+}
+
+.daily-signal-row:hover .daily-signal-remove,
+.daily-signal-row:focus-within .daily-signal-remove {
+  opacity: 1;
+}
+
+.daily-signal-field::placeholder {
+  color: var(--fg-3);
+}
+
+.daily-signal-field:hover {
+  border-color: var(--line-1);
+}
+
+.daily-signal-field:focus {
+  border-color: var(--line-2);
+  background: var(--surface-input);
+  color: var(--fg-1);
+  box-shadow: var(--focus-ring);
+}

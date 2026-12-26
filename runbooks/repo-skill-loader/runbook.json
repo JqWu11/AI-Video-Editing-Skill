@@ -1,0 +1,8 @@
+{
+  "id": "repo-skill-loader",
+  "name": "Repo Skill Loader",
+  "description": "Locate, inspect, install, and use skills or tools from GitHub repositories already cloned locally.",
+  "author": "You",
+  "version": "1.0.0",
+  "skills": "skills"
+}

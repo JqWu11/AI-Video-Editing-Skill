@@ -1,0 +1,10 @@
+{
+  "id": "script-edit-feedback",
+  "name": "Script edit feedback",
+  "description": "Edit a short-form script and explain each change with a named principle, as a line diff review.",
+  "author": "Infinitary",
+  "version": "1.0.0",
+  "firstmate": "guide.md",
+  "firstmateWhen": "when the captain asks for edit feedback on a script, from the Script feedback panel or with a script in a message.",
+  "skills": "skills"
+}

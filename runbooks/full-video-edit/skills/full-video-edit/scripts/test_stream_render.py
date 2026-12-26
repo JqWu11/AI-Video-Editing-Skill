@@ -413,6 +413,30 @@ class HashTransport(unittest.TestCase):
                 self.assertEqual(samples, {f: raw[f] for f in picks & raw.keys()})
 
 
+class Verification(unittest.TestCase):
+    def test_recheck_uses_originals_and_restores_checked_paths_even_on_failure(self):
+        fast = {'sample': object(), 'grade_frame': object(), 'apply_face_separation': object()}
+        original = {'sample': object(), 'grade': object(), 'face': object()}
+        build = SimpleNamespace(**fast)
+        checked = []
+        def compose(tl, f):
+            self.assertIs(build.sample, original['sample'])
+            self.assertIs(build.grade_frame, original['grade'])
+            self.assertIs(build.apply_face_separation, original['face'])
+            checked.append(f)
+            return Image.new('RGB', (1, 1), (f, 0, 0))
+        build.compose = compose
+        with mock.patch.object(sr, 'build', build), mock.patch.object(sr, 'ORIGINAL', original), \
+                mock.patch.object(sr, 'use_fast_paths', side_effect=AssertionError('duplicate setup')):
+            self.assertEqual(sr.verify({}), 0)
+            self.assertEqual(sr.verify({3: bytes([3, 0, 0]), 1: bytes([1, 0, 0])}), 2)
+            with self.assertRaisesRegex(SystemExit, 'frame 2 differs'):
+                sr.verify({2: b'wrong'})
+            self.assertEqual(checked, [1, 3, 2])
+            for name, fn in fast.items():
+                self.assertIs(getattr(build, name), fn)
+
+
 class Publication(unittest.TestCase):
     def invoke(self, target, *options):
         argv = ['stream_render.py', '.', '--hash', str(target), '--no-cache', *options]

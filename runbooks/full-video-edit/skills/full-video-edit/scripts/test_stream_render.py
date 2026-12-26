@@ -109,6 +109,36 @@ class SeekRule(Media):
         self.assertEqual(sr._microseconds('0.066667'), 66_667)
 
 
+class ForwardBuffer(unittest.TestCase):
+    def reader(self, data):
+        stream = io.BytesIO(data)
+        times = (list(range(8)), sr.Fraction(1, 1), 0)
+        with mock.patch.object(sr, 'frame_times', return_value=times):
+            reader = sr.ForwardReader('fixture', None, (2, 1))
+        reader.proc, reader.index = SimpleNamespace(stdout=stream), -1
+        return reader
+
+    def test_only_materializes_requested_frames_and_keeps_results_independent(self):
+        raw = bytes(range(30))
+        reader = self.reader(raw)
+        with mock.patch.object(Image, 'frombytes', wraps=Image.frombytes) as unpack:
+            a = reader.get(0)
+            b = reader.get(4)
+            self.assertEqual(unpack.call_count, 2)
+            self.assertEqual(a.tobytes(), raw[:6])
+            self.assertEqual(b.tobytes(), raw[-6:])
+            b.paste((255, 0, 0), (0, 0, 2, 1))
+            self.assertEqual(reader.get(4).tobytes(), raw[-6:])
+
+    def test_truncated_refill_never_exposes_partial_pixels_as_an_old_frame(self):
+        reader = self.reader(bytes(range(9)))
+        original = reader.get(0)
+        with self.assertRaisesRegex(ValueError, 'stream ended at frame 1'):
+            reader.get(1)
+        self.assertIsNone(reader.frame)
+        self.assertEqual(original.tobytes(), bytes(range(6)))
+
+
 class ForwardDecode(Media):
     def setUp(self):
         sr.STATE.clear()

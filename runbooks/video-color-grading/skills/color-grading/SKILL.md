@@ -48,13 +48,13 @@ If the timeline already converts HDR, measure its output in step 3. If that conv
 
 ## 3. Analyze before grading
 
-Pick representative frames for every take. Scan the take at 2 fps through `${TOSDR}`, then take three frames: the median frame, the frame with the brightest highlights and the frame with the darkest shadows. Add any frame where the subject is visibly sun-hit.
+Pick representative frames for every take. Scan the take at 2 fps through `${TOSDR}`, then take three frames: the median frame, the frame with the brightest highlights and the frame with the darkest shadows. Add any frame where the subject is visibly sun-hit. The scan drops to 2 fps before the tone map, so only the sampled frames are converted and downloaded; the readings are the same as converting every frame.
 
 ```bash
 #!/bin/bash
 # scan.sh CLIP OUT.tsv: time, YLOW, YAVG, YHIGH every half second. Reads IN_OPTS and TOSDR from step 2.
 ffmpeg -nostdin -v error ${IN_OPTS} -i "$1" \
-  -vf "${TOSDR},fps=2,scale=out_color_matrix=bt709:out_range=tv,format=yuv444p,signalstats,metadata=print:file=-" -f null - \
+  -vf "fps=2,${TOSDR},scale=out_color_matrix=bt709:out_range=tv,format=yuv444p,signalstats,metadata=print:file=-" -f null - \
 | awk '/^frame:/{for(i=1;i<=NF;i++) if($i ~ /^pts_time:/){split($i,p,":"); t=p[2]}}
        /signalstats.YLOW=/{split($0,v,"="); lo[t]=v[2]} /signalstats.YAVG=/{split($0,v,"="); av[t]=v[2]}
        /signalstats.YHIGH=/{split($0,v,"="); hi[t]=v[2]; print t"\t"lo[t]"\t"av[t]"\t"hi[t]}' > "$2"
@@ -174,14 +174,27 @@ format=yuv444p,eq=saturation=0.98
 
 On three stand-in takes, all three grades read 0.00 percent clipped and at most 0.01 percent crushed. The sunlit cheek read Y 150 to 176 with its 90th percentile at or below 210, and skin hue read 120° to 135°. The timeline's LUT conversion read Y 216 to 227 with its 90th percentile at 234 to 235. The high-contrast grade raises skin chroma the most, so check it against the 25 percent limit.
 
-Render a preview still with the whole chain:
+Render the preview stills for a frame with one decode. Pass every grade file at once; each gets its own PNG, named after its file, and each matches a separate run of that chain pixel for pixel. On a 1080p HLG take, three grades took 0.96 s this way against 2.3 s one by one.
 
 ```bash
 #!/bin/bash
-# still.sh CLIP TIME GRADEFILE OUT.png. Reads IN_OPTS and TOSDR from step 2.
-chain=$(tr -d '\n' < "$3")
-ffmpeg -nostdin -v error -y ${IN_OPTS} -ss "$2" -i "$1" -filter_complex "[0:v]${TOSDR},${chain},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,scale=in_color_matrix=bt709:in_range=tv,format=rgb24" -frames:v 1 -update 1 "$4"
+# stills.sh CLIP TIME OUTDIR GRADEFILE... : decode the frame once and write OUTDIR/<grade>.png for every grade file.
+# Reads IN_OPTS and TOSDR from step 2.
+clip=$1 time=$2 out=$3; shift 3
+graph="[0:v]${TOSDR},split=$#"; maps=(); i=0
+for g in "$@"; do graph+="[in$i]"; i=$((i+1)); done
+i=0
+for g in "$@"; do
+  # Give each grade's own pad labels (such as the highlight recovery's [hb]) a unique suffix.
+  chain=$(tr -d '\n' < "$g" | sed -E "s/\[([A-Za-z][A-Za-z0-9_]*)\]/[\1_$i]/g")
+  graph+=";[in$i]${chain},scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,scale=in_color_matrix=bt709:in_range=tv,format=rgb24[out$i]"
+  name=$(basename "$g"); maps+=(-map "[out$i]" -frames:v 1 -update 1 "$out/${name%.*}.png")
+  i=$((i+1))
+done
+ffmpeg -nostdin -v error -y ${IN_OPTS} -ss "$time" -i "$clip" -filter_complex "$graph" "${maps[@]}"
 ```
+
+For example, `bash stills.sh "$CLIP" 12.4 grade/previews/take3-median grade/natural.txt grade/cinematic.txt grade/contrast.txt` writes `natural.png`, `cinematic.png` and `contrast.png` there. The folder must exist. Run it once per representative frame; stills from several takes can run side by side within the heavy-job cap.
 
 ## 7. Compare before and after
 

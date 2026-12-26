@@ -317,7 +317,8 @@ def decode(key, original, args, kwargs, cache):
         if size is None:
             image = original(*args, **kwargs)
             STATE[key] = ('first', command, store, seconds, image)
-            return image
+            # The compositor may draw on its copy. Keep the seek reference pristine.
+            return image.copy()
         st = STATE[key] = ('stream', command, size, store)
     if st[0] == 'seek':
         return original(*args, **kwargs)

@@ -11,6 +11,18 @@ Read the task brief and shared edit brief. Before any edit, production asset cre
 
 Confirm the approved script version, section and line IDs, chosen source clips and in/out points, project/editor, timebase, output specs, and style rules where they apply to your assignment. Check that you can open the assigned inputs, run the existing tools, and hand off outputs where the next task can read them. Ask the first mate about material gaps; do not rewrite approved dialogue, silently swap a shot, or change the workflow. Use approved material and authorized tools; obtain any separate resource consent that applies. Do not fetch or recreate protected music. When a missing tool, install, sign-in or consent blocks any part of your assignment, report it to the first mate at once, naming what it blocks and the exact choice needed; do not hold it until the rest is done. Keep building the parts that do not depend on it.
 
+## Check the stage and reuse only proven work
+
+Read the shared readiness record. Do not repeat a verified input probe for each track. Stop the affected step if its required tool is missing; name the tool and never install, substitute or call Cohere. For a whole edit, require the approved reference styleboard before editing or motion code and the shared grade pick before grading. The first render is the opening three seconds only. At 30 fps use `--frames 0:90` (end exclusive, capped at the clip length), with audio conformed to that same range. Stop for hook review. Never treat a picture range as an audio trim or an approval as a full export request.
+
+For revisions, record the changed line IDs, time range and dependencies before scheduling work. Show the exact command or template diff, expected duration and resolution first; apply feedback as the go-ahead for that fix. Keep the editable timeline current, but export a new video only on request.
+
+- **Sound only:** If the approved picture, frame count, timing, sources, grade, overlays and export settings are unchanged, reuse the verified picture. Change only the affected mix work and mux with `-c:v copy`; do not render the picture again.
+- **Picture only:** Reuse the verified mix only if timing, speech, sound cues and audio settings are identical. For a local change, rebuild only the affected range and its transition handles; verify both joins. Never splice across an unsafe codec boundary.
+- **Timing or uncertain inputs:** Recheck the affected timing map and dependent clips, captions and cues. If a required artifact or safe boundary cannot be verified, report the gap instead of silently reusing it or rerolling untouched sections.
+
+Keep each render under a fresh version with the exact parameters and feedback. Before delivery use FFprobe and full decode to check the target spec, complete audio and zero drift. Inspect frames at 0 s, 3 s and midpoint (the last frame instead of an out-of-range sample), plus joins and caption edges. Report any gap and the before/after times for optimization work.
+
 ## Make a handoff the next task can use
 
 - **Footage, B-roll or motion:** Work within your assigned section or component. Return the editable component or editor-compatible media, plus line IDs, source/timecode in and out, and timing or transition notes. Include transparency or handles only as required by the brief.

@@ -9,6 +9,14 @@ Use this skill when someone asks for a local breakdown of a video. The reviewed 
 
 ## Run a deterministic report
 
+Run steps 2 to 5 with this skill's kept script instead of building the sandbox by hand:
+
+```sh
+REA_PYTHON="<python3>" REA_RUNTIME="<runtime>" scripts/run_offline.sh "<input>" "<new-output-directory>"
+```
+
+It runs the command in step 2 under `sandbox-exec` with network denied, no reads under `/Users` or `/Volumes` except the input, the runtime, its scratch folder and the output, and writes only to scratch, the output and `/dev`. It sets the step 4 variables to a fresh scratch folder it deletes afterwards, refuses an output directory that exists, and fails unless `VIDEO.md` and `report.html` are nonempty. Its report matches a run with unrestricted reads apart from the recorded run time. Run `scripts/test_run_offline.py` after changing it. Use the steps below by hand only where the script cannot run.
+
 1. Use the user's exact input file. Do not copy, upload, or overwrite it. Choose a new, dedicated output directory that does not already exist.
 2. Invoke the pinned source and isolated dependencies with the runtime's Python. Replace `<python3>` with the Python that built the runtime, `<runtime>` with the absolute path of `.rea-video-runtime/`, and `<input>` and `<new-output-directory>` with the supplied absolute paths:
 

@@ -54,6 +54,7 @@ import sys
 import tempfile
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from fractions import Fraction
 from functools import lru_cache
@@ -642,38 +643,46 @@ def render(args, a, b, staged):
 
     sink = nullcontext() if args.hash else encoder(staged, args.encoder_threads)
     digests, kept, done = [], {}, a
+    queued, checking = [], set()
     spans = chunks(a, b, args.chunk)
-    with sink as enc, get_context('fork').Pool(args.workers) as pool:
-        def submit(span):
-            return pool.apply_async(render_chunk, (span, picks if args.hash else None))
+    with ThreadPoolExecutor(max_workers=1) as verifier:
+        with sink as enc, get_context('fork').Pool(args.workers) as pool:
+            def submit(span):
+                return pool.apply_async(render_chunk, (span, picks if args.hash else None))
 
-        pending = deque(map(submit, islice(spans, args.workers + 1)))
-        while pending:
-            start, frames, samples = pending.popleft().get()
-            pending.extend(map(submit, islice(spans, 1)))
-            assert start == done, (start, done)
-            if args.hash:
-                digests.extend(frames)
-                kept.update(samples)
-                done += len(frames)
-            else:
-                for packed in frames:
-                    data = _zstd().decompress(packed)
-                    enc.stdin.write(data)
-                    if done in picks:
-                        kept[done] = data
-                    done += 1
-            print(f'frame {done} / {b} at {time.time() - t0:.1f} s', flush=True)
-        # Pool.__exit__ terminates live workers. Let successful workers exit normally
-        # instead of interrupting their finalizers with the cancellation handler.
-        pool.close()
-        pool.join()
-    if enc is not None and enc.returncode != 0:
-        raise SystemExit('encoder failed')
-    if done != b or kept.keys() != picks:
-        raise SystemExit('incomplete frame range or verification samples')
-    elapsed = time.time() - t0
-    checked = verify(kept)
+            pending = deque(map(submit, islice(spans, args.workers + 1)))
+            while pending:
+                start, frames, samples = pending.popleft().get()
+                pending.extend(map(submit, islice(spans, 1)))
+                assert start == done, (start, done)
+                # Leave a full pool alone. Once a worker slot opens at the tail, check
+                # ready samples in the parent while the remaining chunks drain.
+                if kept and len(pending) < args.workers:
+                    checking.update(kept)
+                    queued.append(verifier.submit(verify, kept))
+                    kept = {}
+                if args.hash:
+                    digests.extend(frames)
+                    kept.update(samples)
+                    done += len(frames)
+                else:
+                    for packed in frames:
+                        data = _zstd().decompress(packed)
+                        enc.stdin.write(data)
+                        if done in picks:
+                            kept[done] = data
+                        done += 1
+                print(f'frame {done} / {b} at {time.time() - t0:.1f} s', flush=True)
+            # Pool.__exit__ terminates live workers. Let successful workers exit normally
+            # instead of interrupting their finalizers with the cancellation handler.
+            pool.close()
+            pool.join()
+        if enc is not None and enc.returncode != 0:
+            raise SystemExit('encoder failed')
+        if done != b or checking | kept.keys() != picks:
+            raise SystemExit('incomplete frame range or verification samples')
+        elapsed = time.time() - t0
+        checked = sum(batch.result() for batch in queued) + verify(kept)
     if args.hash:
         staged.write_text(''.join(digests))
     if CACHE_ROOT:

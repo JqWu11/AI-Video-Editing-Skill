@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest import mock
 
@@ -444,6 +445,40 @@ class HashTransport(unittest.TestCase):
 
 
 class Verification(unittest.TestCase):
+    def test_ready_samples_are_checked_before_the_tail_finishes_and_exactly_once(self):
+        frames = {i: bytes([i, 2, 3]) for i in range(4)}
+        checked = []
+        checking = Event()
+
+        def verify(samples):
+            self.assertEqual(samples, {f: frames[f] for f in samples})
+            checked.extend(samples)
+            if 0 in samples:
+                checking.set()
+            return len(samples)
+
+        def submit(fn, args):
+            (f, _), picks = args
+
+            def get():
+                if f == 3:
+                    self.assertTrue(checking.wait(5), 'verification did not start while the tail was pending')
+                return f, [f'{f} hash\n'], {f: frames[f]} if f in picks else {}
+
+            return SimpleNamespace(get=get)
+
+        args = SimpleNamespace(workers=2, chunk=1, verify=4, hash=True)
+        ctx = mock.MagicMock()
+        ctx.Pool.return_value.__enter__.return_value.apply_async.side_effect = submit
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(sr, 'get_context', return_value=ctx), \
+                mock.patch.multiple(sr, TL={}, CACHE_ROOT=None, verify=verify), \
+                mock.patch.object(sr, 'use_fast_paths'):
+            digest = Path(d) / 'frames.md5'
+            _, count = sr.render(args, 0, 4, digest)
+            self.assertEqual(digest.read_text(), ''.join(f'{f} hash\n' for f in frames))
+        self.assertEqual(count, 4)
+        self.assertEqual(checked, [0, 1, 2, 3])
+
     def test_recheck_uses_originals_and_restores_checked_paths_even_on_failure(self):
         fast = {'sample': object(), 'grade_frame': object(), 'apply_face_separation': object()}
         original = {'sample': object(), 'grade': object(), 'face': object()}
@@ -536,7 +571,7 @@ def compose(tl, frame): return Image.new('RGB', (W, H), (int(os.getpid() == pare
 ''')
             for flag, name in [('--hash', 'check.md5'), ('--out', 'check.mp4')]:
                 r = subprocess.run([sys.executable, '-B', HERE / 'stream_render.py', d, flag, Path(d, name),
-                                    '--workers', '1', '--verify', '1', '--no-cache'], capture_output=True, text=True)
+                                    '--workers', '1', '--verify', '4', '--no-cache'], capture_output=True, text=True)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn('differs from the per-frame compose()', r.stderr)
                 self.assertEqual(list(Path(d).iterdir()), [build])

@@ -112,7 +112,7 @@ Every frame carries one B-roll layer above the A-roll; the compositor check fail
 | Snap | Boundaries snapped to whole frames and to spoken beats; do not speed up the reels | `source_timebase` | Fixed |
 | Camera shutter | One short shutter on the first visible frame of every cut into a reel or grid; none on cuts that are hidden or cut away from a reel | `make_reel_shutter_cues` | Fixed |
 | Shutter level | Peak −23 dB (full 0.100 s trim); −25 dB if the visible span is shorter; trim 0.100 s max; fade-out min(0.020 s, trim/5); starts 0.168 s into the file | same | Fixed |
-| No rollover | A finished clip never returns right after another clip; audit every frame's visible layer after any change | `d:no-clip-rollover` | Fixed |
+| No rollover | A finished clip never returns right after another clip; audit every frame's visible layer after any change | no-clip-rollover rule | Fixed |
 | Hold to line end | A graphic that runs out before its line ends holds its last frame instead of showing an empty panel or another clip | `HOLD_TO_LINE_END` | Per-video |
 
 Opening grid (`hook-grid.json`), spans the 31 frames after the opening effect; five video-only tiles, each fitted into its box with the normal contain rule, radius 12, with the shared glow, no overlap:
@@ -239,7 +239,7 @@ Voice is measured per line, then the mix is limited and trimmed. The mixer is `r
 | Music source | Use music the user supplied or cleared; never fetch protected music | skill rule | Per-video |
 | Shutter cues | Section 6; one per visible cut into a reel | `make_reel_shutter_cues` | Fixed |
 
-Sound effects (Fixed rule, sounds Per-video; sources must come from Epidemic Sound per `d:d-i7cgvz`, see differences):
+Sound effects (Fixed rule, sounds Per-video; sources must come from Epidemic Sound per the sound rule, see differences):
 
 | Cue | Peak | Trim | Fade out | Placement rule |
 |---|---|---|---|---|
